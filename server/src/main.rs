@@ -203,6 +203,7 @@ async fn put_pack(
     if m.files.len() > 20_000 {
         return Err(bad("too many files"));
     }
+    m.uploader = m.uploader.map(|u| u.trim().to_string()).filter(|u| tl_common::valid_uploader(u));
     let mut seen = std::collections::HashSet::new();
     for f in &m.files {
         if !valid_rel_path(&f.path) {
@@ -239,6 +240,11 @@ async fn put_pack(
             && latest.loader_version == m.loader_version;
         if same {
             return Ok(Json(latest.summary()));
+        }
+        // A pack stays with whoever uploaded it first, also when someone
+        // else publishes a new version.
+        if latest.uploader.is_some() {
+            m.uploader = latest.uploader;
         }
     }
     m.version = app.pack_versions(&id).await.last().copied().unwrap_or(0) + 1;

@@ -75,6 +75,10 @@ pub struct PackManifest {
     /// Unix seconds, assigned by the server.
     #[serde(default)]
     pub updated: u64,
+    /// Player name of whoever first uploaded the pack. The uploader states
+    /// it, so it is a label for sorting, not proof of who it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploader: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,6 +93,8 @@ pub struct PackSummary {
     pub file_count: usize,
     pub total_size: u64,
     pub updated: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploader: Option<String>,
 }
 
 impl PackManifest {
@@ -104,6 +110,7 @@ impl PackManifest {
             file_count: self.files.len(),
             total_size: self.files.iter().map(|f| f.size).sum(),
             updated: self.updated,
+            uploader: self.uploader.clone(),
         }
     }
 }
@@ -150,6 +157,11 @@ pub struct ChunkResult {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApiError {
     pub error: String,
+}
+
+/// A player name used as an uploader label: short, printable, one line.
+pub fn valid_uploader(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= 40 && !s.chars().any(|c| c.is_control())
 }
 
 pub fn valid_id(s: &str) -> bool {

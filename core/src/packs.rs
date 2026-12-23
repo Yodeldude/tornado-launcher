@@ -42,6 +42,8 @@ fn user_editable(path: &str) -> bool {
 pub struct Server {
     pub base: String,
     pub password: String,
+    /// Player name sent along with uploads; empty for none.
+    pub uploader: String,
 }
 
 impl Server {
@@ -53,7 +55,7 @@ impl Server {
         if !(base.starts_with("https://") || base.starts_with("http://")) {
             bail!("the pack server address must start with https://");
         }
-        Ok(Server { base, password: password.trim().to_string() })
+        Ok(Server { base, password: password.trim().to_string(), uploader: String::new() })
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -319,6 +321,7 @@ pub fn upload_pack(
         loader_version: inst.loader_version.clone(),
         files: hashed.into_iter().map(|(f, _)| f).collect(),
         updated: 0,
+        uploader: Some(server.uploader.trim().to_string()).filter(|u| tl_common::valid_uploader(u)),
     };
     let resp = net::client()
         .put(format!("{}/api/packs/{pack_id}", server.base))

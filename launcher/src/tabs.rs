@@ -169,7 +169,10 @@ fn ago(then: u64) -> String {
 
 impl App {
     fn server(&self) -> Result<Server> {
-        Server::new(&self.settings.server_url, &self.settings.upload_password)
+        let mut server = Server::new(&self.settings.server_url, &self.settings.upload_password)?;
+        // Uploads are labelled with the selected account's player name.
+        server.uploader = self.account().map(|a| a.name).unwrap_or_default();
+        Ok(server)
     }
 
     // ----------------------------------------------------------------- Instances
@@ -1292,8 +1295,26 @@ impl App {
         let mut delete_mod = None;
         let mut do_upload = false;
         let mut do_mod_upload = false;
+        let mut filter = self.server.uploader_filter.clone();
+        let my_name = self.account().map(|a| a.name);
         egui::ScrollArea::vertical().id_salt("server").auto_shrink([false, false]).show(ui, |ui| {
-            ui.label(RichText::new("Modpacks").size(17.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Modpacks").size(17.0).strong());
+                // Offer the filter once packs of more than one uploader exist.
+                let mut names: Vec<String> = self.server.packs.ready().map(|l| l.iter().map(|p| p.uploader.clone().unwrap_or_default()).collect()).unwrap_or_default();
+                names.sort_by_key(|n| n.to_lowercase());
+                names.dedup();
+                if names.len() > 1 || filter.is_some() {
+                    let label = |n: &str| if n.is_empty() { "Unknown uploader".to_string() } else if Some(n) == my_name.as_deref() { format!("{n} (you)") } else { n.to_string() };
+                    ui.label("Uploaded by");
+                    egui::ComboBox::from_id_salt("uploader_filter").selected_text(filter.as_deref().map(label).unwrap_or_else(|| "Everyone".into())).width(180.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut filter, None, "Everyone");
+                        for n in &names {
+                            ui.selectable_value(&mut filter, Some(n.clone()), label(n));
+                        }
+                    });
+                }
+            });
             match &self.server.packs {
                 Loadable::Idle | Loadable::Loading => {
                     ui.spinner();
@@ -1303,15 +1324,20 @@ impl App {
                     ui.label(dim("No modpacks on the server yet."));
                 }
                 Loadable::Ready(list) => {
-                    for pack in list {
+                    let shown: Vec<_> = list.iter().filter(|p| filter.as_ref().is_none_or(|f| *f == p.uploader.clone().unwrap_or_default())).collect();
+                    if shown.is_empty() {
+                        ui.label(dim("No modpacks from this uploader."));
+                    }
+                    for pack in shown {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new(&pack.name).size(15.5).strong());
                                     let loader = if pack.loader == Loader::Vanilla { String::new() } else { format!(" · {}", pack.loader.label()) };
+                                    let by = pack.uploader.as_ref().map(|u| format!(" · by {u}")).unwrap_or_default();
                                     ui.label(dim(format!(
-                                        "Minecraft {}{loader} · version {} · {} files · {}",
+                                        "Minecraft {}{loader} · version {} · {} files · {}{by}",
                                         pack.mc_version, pack.version, pack.file_count, fmt_size(pack.total_size)
                                     )).small());
                                     if !pack.description.is_empty() {
@@ -1434,6 +1460,7 @@ impl App {
             });
             ui.add_space(12.0);
         });
+        self.server.uploader_filter = filter;
 
         if ask_delete_pack.is_some() {
             self.confirm_delete_pack = ask_delete_pack;

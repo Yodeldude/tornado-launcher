@@ -244,6 +244,9 @@ pub struct ServerTab {
     pub upload: UploadForm,
     pub mod_upload: ModUploadForm,
     pub mod_target: Option<String>,
+    /// Show only modpacks of this uploader; None shows all, and an empty
+    /// name stands for packs without a known uploader.
+    pub uploader_filter: Option<String>,
 }
 
 pub struct Login {
@@ -362,6 +365,7 @@ impl App {
                 files: Loadable::Idle,
             },
             server: ServerTab {
+                uploader_filter: None,
                 name: Loadable::Idle,
                 packs: Loadable::Idle,
                 mods: Loadable::Idle,
