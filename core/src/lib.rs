@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod curseforge;
+pub mod hangar;
 pub mod import;
 pub mod instance;
 pub mod launch;
@@ -11,8 +12,12 @@ pub mod modrinth;
 pub mod mojang;
 pub mod net;
 pub mod packs;
+pub mod selfupdate;
+pub mod serverpacks;
 pub mod settings;
 pub mod sites;
+pub mod updates;
+pub mod worlds;
 
 use std::{
     path::PathBuf,

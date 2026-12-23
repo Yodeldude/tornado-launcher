@@ -19,11 +19,19 @@ const API: &str = "https://api.modrinth.com/v2";
 const PACK_HOSTS: [&str; 4] = ["cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com"];
 
 pub fn search(query: &str, kind: Kind, mc: Option<&str>, loader: Option<Loader>) -> Result<Vec<Hit>> {
-    let mut facets = vec![json!([format!("project_type:{}", if kind == Kind::Mod { "mod" } else { "modpack" })])];
+    let project_type = match kind {
+        Kind::Mod => "mod",
+        Kind::Modpack => "modpack",
+        Kind::ResourcePack => "resourcepack",
+        Kind::Shader => "shader",
+        Kind::Plugin => "plugin",
+        Kind::World => bail!("Modrinth has no worlds. Choose CurseForge to find worlds."),
+    };
+    let mut facets = vec![json!([format!("project_type:{project_type}")])];
     if let Some(mc) = mc.filter(|m| !m.is_empty()) {
         facets.push(json!([format!("versions:{mc}")]));
     }
-    if let Some(l) = loader.filter(|l| *l != Loader::Vanilla) {
+    if let Some(l) = loader.filter(|l| *l != Loader::Vanilla && kind == Kind::Mod) {
         facets.push(json!([format!("categories:{}", l.slug())]));
     }
     let resp = net::client()
@@ -49,8 +57,17 @@ pub fn search(query: &str, kind: Kind, mc: Option<&str>, loader: Option<Loader>)
         .unwrap_or_default())
 }
 
-pub fn files(project: &str, mc: Option<&str>, loader: Option<Loader>) -> Result<Vec<SiteFile>> {
+/// Server software whose plugins are interchangeable for our purposes.
+pub fn plugin_loaders() -> Value {
+    json!(["paper", "purpur", "folia", "spigot", "bukkit"])
+}
+
+pub fn files(project: &str, kind: Kind, mc: Option<&str>, loader: Option<Loader>) -> Result<Vec<SiteFile>> {
     let mut query: Vec<(&str, String)> = vec![];
+    if kind == Kind::Plugin {
+        // Some projects ship a mod and a plugin; only the plugin fits.
+        query.push(("loaders", plugin_loaders().to_string()));
+    }
     if let Some(mc) = mc.filter(|m| !m.is_empty()) {
         query.push(("game_versions", json!([mc]).to_string()));
     }
@@ -84,6 +101,58 @@ pub fn files(project: &str, mc: Option<&str>, loader: Option<Loader>) -> Result<
         });
     }
     Ok(out)
+}
+
+/// For mod files given by SHA-1, finds the newest version that fits the
+/// Minecraft version and loader. Returns the hashes Modrinth recognises,
+/// and a newer file for those that have one.
+pub fn newer_versions(sha1s: &[String], mc: &str, loader: Option<Loader>) -> Result<(std::collections::HashSet<String>, Vec<(String, crate::updates::Newer)>)> {
+    // No loader means the files are server plugins.
+    let loaders = match loader {
+        None => plugin_loaders(),
+        Some(Loader::Quilt) => json!(["quilt", "fabric"]),
+        Some(Loader::Vanilla) => json!([]),
+        Some(l) => json!([l.slug()]),
+    };
+    let mut known = std::collections::HashSet::new();
+    let mut out = vec![];
+    for chunk in sha1s.chunks(250) {
+        let post = |path: &str, body: Value| -> Result<Value> {
+            let resp = net::client().post(format!("{API}{path}")).json(&body).timeout(Duration::from_secs(60)).send()?;
+            Ok(net::ok(resp)?.json()?)
+        };
+        let current = post("/version_files", json!({"hashes": chunk, "algorithm": "sha1"}))?;
+        let latest = post("/version_files/update", json!({"hashes": chunk, "algorithm": "sha1", "loaders": loaders, "game_versions": [mc]}))?;
+        for (hash, now) in current.as_object().cloned().unwrap_or_default() {
+            known.insert(hash.clone());
+            let new = &latest[&hash];
+            let (Some(new_id), Some(new_date)) = (new["id"].as_str(), new["date_published"].as_str()) else { continue };
+            // Only a different version that was published later counts.
+            if Some(new_id) == now["id"].as_str() || new_date <= now["date_published"].as_str().unwrap_or("") {
+                continue;
+            }
+            let files = new["files"].as_array().cloned().unwrap_or_default();
+            let Some(f) = files.iter().find(|f| f["primary"].as_bool() == Some(true)).or(files.first()) else { continue };
+            let (Some(url), Some(name)) = (f["url"].as_str(), f["filename"].as_str()) else { continue };
+            if !host_allowed(url) {
+                continue;
+            }
+            out.push((
+                hash,
+                crate::updates::Newer {
+                    file_name: name.to_string(),
+                    version: new["version_number"].as_str().unwrap_or_default().to_string(),
+                    channel: new["version_type"].as_str().unwrap_or("release").to_string(),
+                    old_channel: now["version_type"].as_str().unwrap_or("release").to_string(),
+                    url: url.to_string(),
+                    sha1: f["hashes"]["sha1"].as_str().map(String::from),
+                    size: f["size"].as_u64().unwrap_or(0),
+                    site: Site::Modrinth,
+                },
+            ));
+        }
+    }
+    Ok((known, out))
 }
 
 /// Asks Modrinth which of these SHA-1 hashes it hosts. Returns hash to link.

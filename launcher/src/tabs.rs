@@ -13,7 +13,7 @@ use tl_core::{
     sites::{self, Hit, Kind, Site, SiteFile},
 };
 
-use crate::{App, Loadable, Login, Msg, PickFor, Tab, ACCENT, BAD, DIM, GOOD};
+use crate::{App, InstView, Loadable, Login, ModUpdateState, Msg, PickFor, Tab, ACCENT, BAD, DIM, GOOD};
 
 pub fn fmt_size(bytes: u64) -> String {
     let b = bytes as f64;
@@ -57,7 +57,113 @@ enum InstAct {
     AddMod(String),
     Memory(String, u32),
     Upload(String),
-    FindMods(String),
+    /// Open the browse tab to find things of this kind for the instance.
+    Find(String, Kind),
+    CheckModUpdates(String),
+    ApplyModUpdates(String),
+    AddContent(String, Kind),
+    RemoveContent(String, Kind, String),
+    AddWorld(String),
+    BackupWorld(String, String),
+    PickJava(String),
+    SetJava(String, String),
+    SetJvmArgs(String, String),
+}
+
+/// Height for a list on the instance page, leaving room for the game log.
+fn list_height(ui: &egui::Ui, log_open: bool) -> f32 {
+    if log_open {
+        (ui.available_height() - 230.0).max(90.0)
+    } else {
+        ui.available_height() - 8.0
+    }
+}
+
+/// Shows the result of an update check: a spinner, an error, "all up to
+/// date", or the list with tick boxes. Returns (apply pressed, close pressed).
+fn updates_panel(
+    ui: &mut egui::Ui,
+    state: &mut Loadable<(Vec<(tl_core::updates::ModUpdate, bool)>, usize)>,
+    enabled_files: usize,
+    can_apply: bool,
+    what: &str,
+    sites: &str,
+) -> (bool, bool) {
+    let (mut apply, mut close) = (false, false);
+    match state {
+        Loadable::Idle => {}
+        Loadable::Loading => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Checking {sites}…"));
+            });
+        }
+        Loadable::Failed(e) => show_error(ui, e),
+        Loadable::Ready((list, known)) if list.is_empty() => {
+            ui.horizontal(|ui| {
+                let unknown = enabled_files.saturating_sub(*known);
+                let mut text = format!("All {known} {what} found on {sites} are up to date.");
+                if unknown > 0 {
+                    text.push_str(&format!(" {unknown} could not be checked."));
+                }
+                ui.label(RichText::new(text).color(GOOD));
+                close = ui.small_button("OK").clicked();
+            });
+        }
+        Loadable::Ready((list, _)) => {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let chosen = list.iter().filter(|(_, on)| *on).count();
+                    ui.label(RichText::new(format!("{} found", count(list.len(), "update", "updates"))).strong().color(ACCENT));
+                    if ui.add_enabled(chosen > 0 && can_apply, egui::Button::new(format!("Update {chosen} selected"))).clicked() {
+                        apply = true;
+                    }
+                    if ui.small_button("Close").clicked() {
+                        close = true;
+                    }
+                });
+                egui::ScrollArea::vertical().id_salt("updates").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for (u, on) in list.iter_mut() {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(on, "");
+                            if u.channel != "release" {
+                                ui.label(RichText::new(&u.channel).color(BAD).small());
+                            }
+                            ui.add(egui::Label::new(format!("{}   new: {}", u.old_file, u.version)).truncate());
+                        });
+                    }
+                });
+            });
+        }
+    }
+    (apply, close)
+}
+
+enum PackAct {
+    Open,
+    Find,
+    Delete,
+    Add,
+    Toggle(String, bool),
+    Remove(String),
+    Check,
+    Apply,
+}
+
+/// "1 mod", "3 mods".
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn ago(then: u64) -> String {
+    let secs = tl_core::now().saturating_sub(then);
+    match secs {
+        0..=3599 => "less than an hour ago".into(),
+        3600..=86_399 => format!("{} hours ago", secs / 3600),
+        86_400..=172_799 => "yesterday".into(),
+        _ => format!("{} days ago", secs / 86_400),
+    }
 }
 
 impl App {
@@ -142,7 +248,7 @@ impl App {
                     acts.push(InstAct::OpenFolder(inst.id.clone()));
                 }
                 if ui.button("Find mods").clicked() {
-                    acts.push(InstAct::FindMods(inst.id.clone()));
+                    acts.push(InstAct::Find(inst.id.clone(), Kind::Mod));
                 }
                 if ui.button("Upload as modpack").clicked() {
                     acts.push(InstAct::Upload(inst.id.clone()));
@@ -179,50 +285,28 @@ impl App {
             }
 
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Memory");
-                let mut mem = if inst.memory_mb > 0 { inst.memory_mb } else { self.settings.memory_mb };
-                let before = mem;
-                ui.add(egui::Slider::new(&mut mem, 1024..=16384).step_by(256.0).suffix(" MB"));
-                if mem != before {
-                    acts.push(InstAct::Memory(inst.id.clone(), mem));
-                }
-                if inst.memory_mb == 0 {
-                    ui.label(dim("(default)").small());
-                }
-            });
-
-            ui.add_space(6.0);
-            let mods = instance::list_mods(&self.paths, &inst);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Mods ({})", mods.len())).strong());
-                if ui.small_button("Add a mod file…").clicked() {
-                    acts.push(InstAct::AddMod(inst.id.clone()));
-                }
-            });
-            if inst.loader == Loader::Vanilla && mods.is_empty() {
-                ui.label(dim("Vanilla instances do not load mods. Create an instance with a mod loader to use them."));
-            }
             let log_open = running || !self.game_log.lock().unwrap().is_empty();
-            let mods_height = if log_open { (ui.available_height() - 230.0).max(90.0) } else { ui.available_height() - 8.0 };
-            egui::ScrollArea::vertical().id_salt("mods").max_height(mods_height).auto_shrink([false, true]).show(ui, |ui| {
-                for m in &mods {
-                    ui.horizontal(|ui| {
-                        let mut on = m.enabled;
-                        if ui.checkbox(&mut on, "").changed() {
-                            acts.push(InstAct::ToggleMod(inst.id.clone(), m.file_name.clone(), on));
-                        }
-                        let name = m.file_name.trim_end_matches(".disabled");
-                        ui.add(egui::Label::new(if m.enabled { RichText::new(name) } else { dim(name) }).truncate());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Remove").clicked() {
-                                acts.push(InstAct::RemoveMod(inst.id.clone(), m.file_name.clone()));
-                            }
-                            ui.label(dim(fmt_size(m.size)).small());
-                        });
-                    });
+            ui.horizontal(|ui| {
+                for (view, label) in [
+                    (InstView::Mods, "Mods"),
+                    (InstView::ResourcePacks, "Resource packs"),
+                    (InstView::Shaders, "Shaders"),
+                    (InstView::Worlds, "Worlds"),
+                    (InstView::Options, "Options"),
+                ] {
+                    if ui.selectable_label(self.inst_view == view, label).clicked() {
+                        self.inst_view = view;
+                    }
                 }
             });
+            ui.separator();
+            match self.inst_view {
+                InstView::Mods => self.view_mods(ui, &inst, running, log_open, &mut acts),
+                InstView::ResourcePacks => self.view_content(ui, &inst, Kind::ResourcePack, log_open, &mut acts),
+                InstView::Shaders => self.view_content(ui, &inst, Kind::Shader, log_open, &mut acts),
+                InstView::Worlds => self.view_worlds(ui, &inst, log_open, &mut acts),
+                InstView::Options => self.view_options(ui, &inst, &mut acts),
+            }
 
             if log_open {
                 ui.separator();
@@ -298,12 +382,225 @@ impl App {
                 self.server.upload.instance = Some(id);
                 self.tab = Tab::Server;
             }
-            InstAct::FindMods(id) => {
+            InstAct::Find(id, kind) => {
                 self.browse.target = Some(id);
-                self.browse.kind = Kind::Mod;
+                self.browse.kind = kind;
+                // Only CurseForge has worlds.
+                if kind == Kind::World {
+                    self.browse.site = Site::CurseForge;
+                }
+                self.browse.results = Loadable::Idle;
                 self.tab = Tab::Browse;
             }
+            InstAct::CheckModUpdates(id) => self.check_mod_updates(id),
+            InstAct::ApplyModUpdates(id) => {
+                let Some(inst) = self.instance(&id).cloned() else { return };
+                let Some(ModUpdateState { state: Loadable::Ready((list, _)), .. }) = self.mod_updates.take() else { return };
+                let chosen: Vec<_> = list.into_iter().filter(|(_, on)| *on).map(|(u, _)| u).collect();
+                let paths = self.paths.clone();
+                self.job(format!("Updating mods of {}", inst.name), move |p| {
+                    let n = tl_core::updates::apply(&paths, &inst.game_dir(&paths).join("mods"), &chosen, p)?;
+                    Ok(format!("Updated {n} mods in {}", inst.name))
+                });
+            }
+            InstAct::AddContent(id, kind) => {
+                let title = if kind == Kind::Shader { "Choose a shader pack" } else { "Choose a resource pack" };
+                self.pick_file(PickFor::Content(id, kind), title, Some(("Zip files", &["zip"])));
+            }
+            InstAct::RemoveContent(id, kind, name) => {
+                if let (Some(inst), Some(folder)) = (self.instance(&id).cloned(), kind.folder()) {
+                    if let Err(e) = instance::remove_content(&self.paths, &inst, folder, &name) {
+                        self.toast(format!("{e:#}"), true);
+                    }
+                }
+            }
+            InstAct::AddWorld(id) => self.pick_file(PickFor::WorldZip(id), "Choose a zip that holds a world", Some(("Zip files", &["zip"]))),
+            InstAct::BackupWorld(id, folder) => {
+                let name = format!("{folder}.zip");
+                self.pick_save(PickFor::WorldBackup(id, folder), "Save the world backup as", &name);
+            }
+            InstAct::PickJava(id) => self.pick_file(PickFor::InstanceJava(id), "Choose the Java program", None),
+            InstAct::SetJava(id, value) => {
+                if let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) {
+                    inst.java_path = value;
+                    let _ = inst.save(&self.paths);
+                }
+            }
+            InstAct::SetJvmArgs(id, value) => {
+                if let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) {
+                    inst.jvm_args = value;
+                    let _ = inst.save(&self.paths);
+                }
+            }
         }
+    }
+
+    pub fn check_mod_updates(&mut self, id: String) {
+        let Some(inst) = self.instance(&id).cloned() else { return };
+        self.mod_updates = Some(ModUpdateState { instance: id.clone(), state: Loadable::Loading });
+        let mods = inst.game_dir(&self.paths).join("mods");
+        let key = self.cf_key();
+        self.fetch(move || Msg::ModUpdates(id, tl_core::updates::check(&mods, &inst.mc_version, inst.loader, &key, &tl_core::Progress::new())));
+    }
+
+    fn view_mods(&mut self, ui: &mut egui::Ui, inst: &instance::Instance, running: bool, log_open: bool, acts: &mut Vec<InstAct>) {
+        let mods = instance::list_mods(&self.paths, inst);
+        // Mods of a pack from the pack server change with the pack.
+        let managed = inst.pack.as_ref().is_some_and(|l| !l.server.is_empty());
+        let busy = self.busy();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(count(mods.len(), "mod", "mods")).strong());
+            if ui.small_button("Add a mod file…").clicked() {
+                acts.push(InstAct::AddMod(inst.id.clone()));
+            }
+            if !managed && !mods.is_empty() && ui.add_enabled(!busy && !running, egui::Button::new("Check for updates").small()).clicked() {
+                acts.push(InstAct::CheckModUpdates(inst.id.clone()));
+            }
+        });
+        if managed {
+            ui.label(dim("This instance follows a modpack on your server, so its mods are updated with the pack.").small());
+        }
+        if inst.loader == Loader::Vanilla && mods.is_empty() {
+            ui.label(dim("Vanilla instances do not load mods. Create an instance with a mod loader to use them."));
+        }
+
+        let (mut apply, mut close) = (false, false);
+        if let Some(st) = self.mod_updates.as_mut().filter(|s| s.instance == inst.id) {
+            let enabled = mods.iter().filter(|m| m.enabled).count();
+            (apply, close) = updates_panel(ui, &mut st.state, enabled, !busy && !running, "mods", "Modrinth or CurseForge");
+        }
+        if apply {
+            acts.push(InstAct::ApplyModUpdates(inst.id.clone()));
+        }
+        if close {
+            self.mod_updates = None;
+        }
+
+        egui::ScrollArea::vertical().id_salt("mods").max_height(list_height(ui, log_open)).auto_shrink([false, true]).show(ui, |ui| {
+            for m in &mods {
+                ui.horizontal(|ui| {
+                    let mut on = m.enabled;
+                    if ui.checkbox(&mut on, "").changed() {
+                        acts.push(InstAct::ToggleMod(inst.id.clone(), m.file_name.clone(), on));
+                    }
+                    let name = m.file_name.trim_end_matches(".disabled");
+                    ui.add(egui::Label::new(if m.enabled { RichText::new(name) } else { dim(name) }).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Remove").clicked() {
+                            acts.push(InstAct::RemoveMod(inst.id.clone(), m.file_name.clone()));
+                        }
+                        ui.label(dim(fmt_size(m.size)).small());
+                    });
+                });
+            }
+        });
+    }
+
+    /// Resource packs or shader packs of an instance.
+    fn view_content(&mut self, ui: &mut egui::Ui, inst: &instance::Instance, kind: Kind, log_open: bool, acts: &mut Vec<InstAct>) {
+        let Some(folder) = kind.folder() else { return };
+        let files = instance::list_content(&self.paths, inst, folder);
+        let (one, what) = if kind == Kind::Shader { ("shader pack", "shader packs") } else { ("resource pack", "resource packs") };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(count(files.len(), one, what)).strong());
+            if ui.small_button("Add a file…").clicked() {
+                acts.push(InstAct::AddContent(inst.id.clone(), kind));
+            }
+            if ui.small_button(format!("Find {what}")).clicked() {
+                acts.push(InstAct::Find(inst.id.clone(), kind));
+            }
+        });
+        if kind == Kind::Shader {
+            ui.label(dim("Shaders need a shader mod in the instance: Iris, Oculus or OptiFine.").small());
+        }
+        ui.label(dim("Turn them on inside the game, in its options.").small());
+        egui::ScrollArea::vertical().id_salt("content").max_height(list_height(ui, log_open)).auto_shrink([false, true]).show(ui, |ui| {
+            for f in &files {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(&f.name).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Remove").clicked() {
+                            acts.push(InstAct::RemoveContent(inst.id.clone(), kind, f.name.clone()));
+                        }
+                        ui.label(dim(if f.is_dir { "folder".to_string() } else { fmt_size(f.size) }).small());
+                    });
+                });
+            }
+        });
+    }
+
+    fn view_worlds(&mut self, ui: &mut egui::Ui, inst: &instance::Instance, log_open: bool, acts: &mut Vec<InstAct>) {
+        // Sizing a world reads its whole folder, so the list is kept for a
+        // few seconds instead of being read on every frame.
+        let fresh = self.worlds_cache.as_ref().is_some_and(|(id, at, _)| *id == inst.id && at.elapsed() < std::time::Duration::from_secs(5));
+        if !fresh {
+            self.worlds_cache = Some((inst.id.clone(), std::time::Instant::now(), tl_core::worlds::list(&inst.game_dir(&self.paths))));
+        }
+        let busy = self.busy();
+        let Some((_, _, worlds)) = &self.worlds_cache else { return };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(count(worlds.len(), "world", "worlds")).strong());
+            if ui.add_enabled(!busy, egui::Button::new("Add a world from a zip…").small()).clicked() {
+                acts.push(InstAct::AddWorld(inst.id.clone()));
+            }
+            if ui.small_button("Find worlds").clicked() {
+                acts.push(InstAct::Find(inst.id.clone(), Kind::World));
+            }
+        });
+        ui.label(dim("A backup is one zip file. Keep it safe, or send it to a friend who adds it with \"Add a world from a zip\".").small());
+        egui::ScrollArea::vertical().id_salt("worlds").max_height(list_height(ui, log_open)).auto_shrink([false, true]).show(ui, |ui| {
+            for w in worlds {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(&w.folder).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(!busy, egui::Button::new("Back up…").small()).clicked() {
+                            acts.push(InstAct::BackupWorld(inst.id.clone(), w.folder.clone()));
+                        }
+                        ui.label(dim(format!("{} · played {}", fmt_size(w.size), ago(w.modified))).small());
+                    });
+                });
+            }
+        });
+    }
+
+    /// Settings that apply to one instance only.
+    fn view_options(&mut self, ui: &mut egui::Ui, inst: &instance::Instance, acts: &mut Vec<InstAct>) {
+        egui::Grid::new("inst_options").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+            ui.label("Memory");
+            ui.horizontal(|ui| {
+                let mut mem = if inst.memory_mb > 0 { inst.memory_mb } else { self.settings.memory_mb };
+                let before = mem;
+                ui.add(egui::Slider::new(&mut mem, 1024..=16384).step_by(256.0).suffix(" MB"));
+                if mem != before {
+                    acts.push(InstAct::Memory(inst.id.clone(), mem));
+                }
+                if inst.memory_mb == 0 {
+                    ui.label(dim("(default)").small());
+                } else if ui.small_button("Use default").clicked() {
+                    acts.push(InstAct::Memory(inst.id.clone(), 0));
+                }
+            });
+            ui.end_row();
+
+            ui.label("Java program");
+            ui.horizontal(|ui| {
+                let mut java = inst.java_path.clone();
+                if ui.add(egui::TextEdit::singleline(&mut java).hint_text("empty: as in Settings, else the right Java is downloaded").desired_width(380.0)).changed() {
+                    acts.push(InstAct::SetJava(inst.id.clone(), java));
+                }
+                if ui.button("Browse…").clicked() {
+                    acts.push(InstAct::PickJava(inst.id.clone()));
+                }
+            });
+            ui.end_row();
+
+            ui.label("Extra Java options");
+            let mut args = inst.jvm_args.clone();
+            if ui.add(egui::TextEdit::singleline(&mut args).hint_text("added after the ones in Settings").desired_width(380.0)).changed() {
+                acts.push(InstAct::SetJvmArgs(inst.id.clone(), args));
+            }
+            ui.end_row();
+        });
     }
 
     fn play(&mut self, id: &str) {
@@ -348,8 +645,9 @@ impl App {
                 game_dir: inst.game_dir(&paths),
                 account,
                 memory_mb: if inst.memory_mb > 0 { inst.memory_mb } else { settings.memory_mb },
-                java: (!settings.java_path.trim().is_empty()).then(|| PathBuf::from(settings.java_path.trim())),
-                extra_jvm_args: settings.jvm_args.split_whitespace().map(String::from).collect(),
+                // The instance's own Java wins over the one in Settings.
+                java: [inst.java_path.trim(), settings.java_path.trim()].into_iter().find(|j| !j.is_empty()).map(PathBuf::from),
+                extra_jvm_args: settings.jvm_args.split_whitespace().chain(inst.jvm_args.split_whitespace()).map(String::from).collect(),
             };
             let cmd = launch::prepare(&paths, &spec, p)?;
             let child = launch::spawn(&cmd)?;
@@ -368,21 +666,274 @@ impl App {
         }
     }
 
+    // -------------------------------------------------------------- Server packs
+
+    pub fn tab_server_packs(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Server packs");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(RichText::new("New server pack").strong()).clicked() {
+                    self.open_new_server_pack();
+                }
+            });
+        });
+        ui.label(dim("Sets of plugins for a Paper, Purpur or Spigot server. Plugins run on the server, not in the game.").small());
+        ui.separator();
+        if self.server_packs.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No server packs yet").size(18.0));
+                ui.label(dim("Create one with \"New server pack\". It can keep its plugins in the launcher, or work directly in a server folder you already have."));
+            });
+            return;
+        }
+
+        egui::SidePanel::left("server_pack_list").resizable(true).default_width(240.0).width_range(180.0..=360.0).show_inside(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("server_packs").show(ui, |ui| {
+                for pack in &self.server_packs {
+                    let selected = self.selected_pack.as_deref() == Some(pack.id.as_str());
+                    let mut title = RichText::new(&pack.name).size(15.0);
+                    if selected {
+                        title = title.strong();
+                    }
+                    if ui.add_sized([ui.available_width(), 44.0], egui::Button::new(title).selected(selected)).clicked() {
+                        self.selected_pack = Some(pack.id.clone());
+                    }
+                    ui.label(dim(pack.describe()).small());
+                    ui.add_space(4.0);
+                }
+            });
+        });
+
+        let mut acts = vec![];
+        let selected = self.selected_pack.clone().and_then(|id| self.server_pack(&id).cloned());
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            let Some(pack) = &selected else { return };
+            let busy = self.busy();
+            ui.label(RichText::new(&pack.name).size(22.0).strong());
+            ui.label(dim(pack.describe()));
+            let place = pack.dir(&self.paths).display().to_string();
+            ui.add(egui::Label::new(dim(if pack.is_external() { format!("Works in your server folder {place}") } else { format!("Kept in {place}") }).small()).truncate());
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Open folder").clicked() {
+                    acts.push(PackAct::Open);
+                }
+                if ui.button("Find plugins").clicked() {
+                    acts.push(PackAct::Find);
+                }
+                if ui.button(RichText::new("Delete").color(BAD)).clicked() {
+                    acts.push(PackAct::Delete);
+                }
+            });
+            ui.add_space(6.0);
+            let plugins = tl_core::serverpacks::list_plugins(&self.paths, pack);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(count(plugins.len(), "plugin", "plugins")).strong());
+                if ui.small_button("Add a plugin file…").clicked() {
+                    acts.push(PackAct::Add);
+                }
+                if !plugins.is_empty() && ui.add_enabled(!busy, egui::Button::new("Check for updates").small()).clicked() {
+                    acts.push(PackAct::Check);
+                }
+            });
+            if let Some(st) = self.plugin_updates.as_mut().filter(|s| s.instance == pack.id) {
+                let enabled = plugins.iter().filter(|f| f.enabled).count();
+                let (apply, close) = updates_panel(ui, &mut st.state, enabled, !busy, "plugins", "Modrinth");
+                if apply {
+                    acts.push(PackAct::Apply);
+                }
+                if close {
+                    self.plugin_updates = None;
+                }
+            }
+            egui::ScrollArea::vertical().id_salt("plugins").auto_shrink([false, true]).show(ui, |ui| {
+                for f in &plugins {
+                    ui.horizontal(|ui| {
+                        let mut on = f.enabled;
+                        if ui.checkbox(&mut on, "").changed() {
+                            acts.push(PackAct::Toggle(f.file_name.clone(), on));
+                        }
+                        let name = f.file_name.trim_end_matches(".disabled");
+                        ui.add(egui::Label::new(if f.enabled { RichText::new(name) } else { dim(name) }).truncate());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Remove").clicked() {
+                                acts.push(PackAct::Remove(f.file_name.clone()));
+                            }
+                            ui.label(dim(fmt_size(f.size)).small());
+                        });
+                    });
+                }
+            });
+        });
+
+        let Some(pack) = selected else { return };
+        for act in acts {
+            let result = match act {
+                PackAct::Open => {
+                    let dir = pack.dir(&self.paths);
+                    std::fs::create_dir_all(pack.plugins_dir(&self.paths)).map_err(anyhow::Error::from).and_then(|_| Ok(open::that(&dir)?))
+                }
+                PackAct::Find => {
+                    self.browse.plugin_target = Some(pack.id.clone());
+                    self.browse.kind = Kind::Plugin;
+                    self.browse.results = Loadable::Idle;
+                    self.tab = Tab::Browse;
+                    Ok(())
+                }
+                PackAct::Delete => {
+                    self.confirm_delete_server_pack = Some(pack.id.clone());
+                    Ok(())
+                }
+                PackAct::Add => {
+                    self.pick_file(PickFor::LocalPlugin(pack.id.clone()), "Choose a plugin file", Some(("Plugins", &["jar"])));
+                    Ok(())
+                }
+                PackAct::Toggle(file, on) => tl_core::serverpacks::set_plugin_enabled(&self.paths, &pack, &file, on),
+                PackAct::Remove(file) => tl_core::serverpacks::remove_plugin(&self.paths, &pack, &file),
+                PackAct::Check => {
+                    self.plugin_updates = Some(ModUpdateState { instance: pack.id.clone(), state: Loadable::Loading });
+                    let (dir, mc, id) = (pack.plugins_dir(&self.paths), pack.mc_version.clone(), pack.id.clone());
+                    self.fetch(move || Msg::PluginUpdates(id, tl_core::updates::check_plugins(&dir, &mc, &tl_core::Progress::new())));
+                    Ok(())
+                }
+                PackAct::Apply => {
+                    if let Some(ModUpdateState { state: Loadable::Ready((list, _)), .. }) = self.plugin_updates.take() {
+                        let chosen: Vec<_> = list.into_iter().filter(|(_, on)| *on).map(|(u, _)| u).collect();
+                        let (paths, pack) = (self.paths.clone(), pack.clone());
+                        self.job(format!("Updating plugins of {}", pack.name), move |p| {
+                            let n = tl_core::updates::apply(&paths, &pack.plugins_dir(&paths), &chosen, p)?;
+                            Ok(format!("Updated {} in {}", count(n, "plugin", "plugins"), pack.name))
+                        });
+                    }
+                    Ok(())
+                }
+            };
+            if let Err(e) = result {
+                self.toast(format!("{e:#}"), true);
+            }
+        }
+    }
+
+    fn open_new_server_pack(&mut self) {
+        self.new_pack.open = true;
+        if self.new_pack.mc.is_empty() {
+            // The newest release, when the version list is already loaded.
+            self.new_pack.mc = self.versions.ready().and_then(|l| l.iter().find(|v| v.kind == "release")).map(|v| v.id.clone()).unwrap_or_default();
+        }
+        if self.versions.is_idle() {
+            self.versions = Loadable::Loading;
+            self.fetch(|| Msg::Versions(mojang::version_list()));
+        }
+    }
+
+    fn server_pack_windows(&mut self, ctx: &egui::Context) {
+        if self.new_pack.open {
+            let mut open = true;
+            let (mut create, mut browse) = (false, false);
+            egui::Window::new("New server pack").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).show(ctx, |ui| {
+                ui.set_width(520.0);
+                if self.new_pack.mc.is_empty() {
+                    if let Some(v) = self.versions.ready().and_then(|l| l.iter().find(|v| v.kind == "release")) {
+                        self.new_pack.mc = v.id.clone();
+                    }
+                }
+                egui::Grid::new("new_server_pack").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    ui.add(egui::TextEdit::singleline(&mut self.new_pack.name).hint_text("My server").desired_width(320.0));
+                    ui.end_row();
+                    ui.label("Minecraft");
+                    ui.add(egui::TextEdit::singleline(&mut self.new_pack.mc).hint_text("for example 1.21.1").desired_width(320.0));
+                    ui.end_row();
+                    ui.label("Server type");
+                    egui::ComboBox::from_id_salt("server_platform").selected_text(self.new_pack.platform.clone()).width(320.0).show_ui(ui, |ui| {
+                        for p in tl_core::serverpacks::PLATFORMS {
+                            ui.selectable_value(&mut self.new_pack.platform, p.to_string(), p);
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Server folder");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.new_pack.folder).hint_text("empty: keep the plugins in the launcher").desired_width(230.0));
+                        if ui.button("Browse…").clicked() {
+                            browse = true;
+                        }
+                    });
+                    ui.end_row();
+                });
+                ui.label(dim("Choose your server's folder to put plugins straight into its \"plugins\" folder.").small());
+                ui.add_space(6.0);
+                let ready = !self.new_pack.name.trim().is_empty() && !self.new_pack.mc.trim().is_empty();
+                if ui.add_enabled(ready, egui::Button::new(RichText::new("Create").strong())).clicked() {
+                    create = true;
+                }
+            });
+            if browse {
+                self.pick_folder(PickFor::ServerFolder, "Choose the server's folder");
+            }
+            if create {
+                let n = &self.new_pack;
+                match tl_core::serverpacks::create(&self.paths, &n.name, &n.mc, &n.platform, &n.folder) {
+                    Ok(pack) => {
+                        self.new_pack.open = false;
+                        self.new_pack.name.clear();
+                        self.new_pack.folder.clear();
+                        self.reload_server_packs();
+                        self.selected_pack = Some(pack.id);
+                    }
+                    Err(e) => self.toast(format!("{e:#}"), true),
+                }
+            } else if !open {
+                self.new_pack.open = false;
+            }
+        }
+
+        if let Some(id) = self.confirm_delete_server_pack.clone() {
+            let Some(pack) = self.server_pack(&id).cloned() else {
+                self.confirm_delete_server_pack = None;
+                return;
+            };
+            let (mut delete, mut cancel) = (false, false);
+            egui::Window::new("Delete server pack?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(format!("Delete \"{}\"?", pack.name));
+                if pack.is_external() {
+                    ui.label(format!("Your server folder {} and its plugins are not touched.", pack.dir(&self.paths).display()));
+                } else {
+                    ui.label(RichText::new("Its plugins and their settings are deleted for good.").color(BAD));
+                }
+                ui.horizontal(|ui| {
+                    delete = ui.button(RichText::new("Delete").color(BAD)).clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if delete {
+                if let Err(e) = tl_core::serverpacks::delete(&self.paths, &pack) {
+                    self.toast(format!("{e:#}"), true);
+                }
+                self.reload_server_packs();
+            }
+            if delete || cancel {
+                self.confirm_delete_server_pack = None;
+            }
+        }
+    }
+
     // -------------------------------------------------------------------- Browse
 
     pub fn tab_browse(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Mods & modpacks");
+        ui.heading("Mods & more");
         ui.separator();
         let mut do_search = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("site").selected_text(self.browse.site.label()).width(120.0).show_ui(ui, |ui| {
-                for s in [Site::Modrinth, Site::CurseForge] {
+                for s in [Site::Modrinth, Site::CurseForge, Site::Hangar] {
                     do_search |= ui.selectable_value(&mut self.browse.site, s, s.label()).changed();
                 }
             });
-            do_search |= ui.selectable_value(&mut self.browse.kind, Kind::Mod, "Mods").changed();
-            do_search |= ui.selectable_value(&mut self.browse.kind, Kind::Modpack, "Modpacks").changed();
-            let resp = ui.add(egui::TextEdit::singleline(&mut self.browse.query).hint_text("Search…").desired_width(260.0));
+            for kind in [Kind::Mod, Kind::Modpack, Kind::ResourcePack, Kind::Shader, Kind::World, Kind::Plugin] {
+                do_search |= ui.selectable_value(&mut self.browse.kind, kind, kind.label()).changed();
+            }
+            let resp = ui.add(egui::TextEdit::singleline(&mut self.browse.query).hint_text("Search…").desired_width(200.0));
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 do_search = true;
             }
@@ -390,13 +941,34 @@ impl App {
                 do_search = true;
             }
         });
-        if self.browse.kind == Kind::Mod {
+        if self.browse.kind == Kind::Plugin {
+            ui.horizontal(|ui| {
+                ui.label("Install into");
+                let current = self.browse.plugin_target.as_ref().and_then(|id| self.server_pack(id)).map(|p| p.name.clone());
+                egui::ComboBox::from_id_salt("browse_plugin_target").selected_text(current.unwrap_or_else(|| "Choose a server pack".into())).width(240.0).show_ui(ui, |ui| {
+                    for pack in self.server_packs.clone() {
+                        let label = format!("{} ({})", pack.name, pack.describe());
+                        if ui.selectable_label(self.browse.plugin_target.as_deref() == Some(pack.id.as_str()), label).clicked() {
+                            self.browse.plugin_target = Some(pack.id.clone());
+                            do_search = true;
+                        }
+                    }
+                });
+                if self.server_packs.is_empty() {
+                    if ui.link("Create a server pack first").clicked() {
+                        self.tab = Tab::ServerPacks;
+                    }
+                } else {
+                    ui.label(dim("Plugins run on a server, not in the game.").small());
+                }
+            });
+        } else if self.browse.kind != Kind::Modpack {
             ui.horizontal(|ui| {
                 ui.label("Install into");
                 let current = self.browse.target.as_ref().and_then(|id| self.instance(id)).map(|i| i.name.clone());
                 egui::ComboBox::from_id_salt("browse_target").selected_text(current.unwrap_or_else(|| "Choose an instance".into())).width(240.0).show_ui(ui, |ui| {
                     for inst in self.instances.clone() {
-                        if inst.loader == Loader::Vanilla {
+                        if inst.loader == Loader::Vanilla && self.browse.kind == Kind::Mod {
                             continue;
                         }
                         let label = format!("{} ({})", inst.name, inst.describe());
@@ -459,15 +1031,23 @@ impl App {
                     ui.label(dim("No files fit this Minecraft version and mod loader."));
                 }
                 Loadable::Ready(files) => {
-                    let need_target = self.browse.kind == Kind::Mod && self.browse.target.is_none();
+                    let need_target = match self.browse.kind {
+                        Kind::Modpack => false,
+                        Kind::Plugin => self.browse.plugin_target.is_none(),
+                        _ => self.browse.target.is_none(),
+                    };
                     if need_target {
-                        show_error(ui, "Choose an instance to install into first.");
+                        show_error(ui, if self.browse.kind == Kind::Plugin { "Choose a server pack to install into first." } else { "Choose an instance to install into first." });
                     }
                     egui::ScrollArea::vertical().id_salt("filelist").auto_shrink([false, false]).show(ui, |ui| {
                         for f in files.iter().take(60) {
                             ui.horizontal(|ui| {
                                 let can = f.url.is_some() && !need_target && !self.busy();
-                                let label = if f.url.is_some() { "Install" } else { "Blocked by author" };
+                                let label = match (&f.url, f.site) {
+                                    (Some(_), _) => "Install",
+                                    (None, Site::Hangar) => "On another website",
+                                    (None, _) => "Blocked by author",
+                                };
                                 if ui.add_enabled(can, egui::Button::new(label)).clicked() {
                                     install = Some(f.clone());
                                 }
@@ -496,7 +1076,8 @@ impl App {
             let key = self.cf_key();
             let (site, id) = (hit.site, hit.id.clone());
             self.browse.selected = Some(hit);
-            self.fetch(move || Msg::Files(seq, sites::files(site, &key, &id, mc.as_deref(), loader)));
+            let kind = self.browse.kind;
+            self.fetch(move || Msg::Files(seq, sites::files(site, &key, &id, kind, mc.as_deref(), loader)));
         }
         if let Some(file) = install {
             self.install_site_file(file);
@@ -506,12 +1087,17 @@ impl App {
     /// Minecraft version and loader to filter by: the target instance's,
     /// for mods; nothing for modpacks.
     fn browse_filter(&self) -> (Option<String>, Option<Loader>) {
-        if self.browse.kind != Kind::Mod {
-            return (None, None);
+        if self.browse.kind == Kind::Plugin {
+            let pack = self.browse.plugin_target.as_ref().and_then(|id| self.server_pack(id));
+            return (pack.map(|p| p.mc_version.clone()), None);
         }
-        match self.browse.target.as_ref().and_then(|id| self.instance(id)) {
-            Some(i) => (Some(i.mc_version.clone()), Some(i.loader)),
-            None => (None, None),
+        let target = self.browse.target.as_ref().and_then(|id| self.instance(id));
+        match (self.browse.kind, target) {
+            (Kind::Mod, Some(i)) => (Some(i.mc_version.clone()), Some(i.loader)),
+            // Packs depend on the game version only. Worlds made for an
+            // older version still open, so they are not filtered.
+            (Kind::ResourcePack | Kind::Shader, Some(i)) => (Some(i.mc_version.clone()), None),
+            _ => (None, None),
         }
     }
 
@@ -534,15 +1120,37 @@ impl App {
             self.toast("That file has a name that cannot be used", true);
             return;
         }
-        if self.browse.kind == Kind::Mod {
-            let Some(inst) = self.browse.target.as_ref().and_then(|id| self.instance(id)).cloned() else { return };
+        let kind = self.browse.kind;
+        if kind == Kind::Plugin {
+            let Some(pack) = self.browse.plugin_target.as_ref().and_then(|id| self.server_pack(id)).cloned() else { return };
+            if !file.file_name.ends_with(".jar") {
+                self.toast("That file is not a plugin jar", true);
+                return;
+            }
             self.job(format!("Installing {}", file.file_name), move |p| {
-                let target = inst.game_dir(&paths).join("mods").join(&file.file_name);
+                let target = pack.plugins_dir(&paths).join(&file.file_name);
                 if target.exists() {
                     std::fs::remove_file(&target)?;
                 }
                 p.stage("Downloading");
                 net::download_all(vec![Download { url, path: target, sha1: file.sha1.clone(), size: (file.size > 0).then_some(file.size) }], p)?;
+                Ok(format!("Installed {} into {}", file.file_name, pack.name))
+            });
+        } else if let Some(folder) = kind.folder() {
+            let Some(inst) = self.browse.target.as_ref().and_then(|id| self.instance(id)).cloned() else { return };
+            self.job(format!("Installing {}", file.file_name), move |p| {
+                // A world arrives as a zip that is unpacked into the saves.
+                let target = if kind == Kind::World { paths.cache().join(&file.file_name) } else { inst.game_dir(&paths).join(folder).join(&file.file_name) };
+                if target.exists() {
+                    std::fs::remove_file(&target)?;
+                }
+                p.stage("Downloading");
+                net::download_all(vec![Download { url, path: target.clone(), sha1: file.sha1.clone(), size: (file.size > 0).then_some(file.size) }], p)?;
+                if kind == Kind::World {
+                    let added = tl_core::worlds::add_from_zip(&inst.game_dir(&paths), &target, p);
+                    let _ = std::fs::remove_file(&target);
+                    return Ok(format!("Added world {} to {}", added?, inst.name));
+                }
                 Ok(format!("Installed {} into {}", file.file_name, inst.name))
             });
         } else {
@@ -558,6 +1166,7 @@ impl App {
                 let inst = match file.site {
                     Site::Modrinth => modrinth::install_mrpack(&paths, &target, title.as_deref(), p)?,
                     Site::CurseForge => curseforge::install_modpack(&paths, &key, &target, title.as_deref(), p)?,
+                    Site::Hangar => anyhow::bail!("Hangar has no modpacks"),
                 };
                 let _ = std::fs::remove_file(&target);
                 Ok(format!("Installed modpack {}", inst.name))
@@ -1061,7 +1670,12 @@ impl App {
                     let _ = open::that(&self.paths.root);
                 }
             });
-            ui.label(dim(format!("Tornado Launcher {}", tl_core::LAUNCHER_VERSION)).small());
+            ui.horizontal(|ui| {
+                ui.label(dim(format!("Tornado Launcher {}", tl_core::LAUNCHER_VERSION)).small());
+                if ui.small_button("Check for a newer version").clicked() {
+                    self.check_self_update(true);
+                }
+            });
         });
         if pick_java {
             self.pick_file(PickFor::Java, "Choose the java program", None);
@@ -1078,6 +1692,7 @@ impl App {
     pub fn windows(&mut self, ctx: &egui::Context) {
         self.new_instance_window(ctx);
         self.import_window(ctx);
+        self.server_pack_windows(ctx);
 
         if let Some(id) = self.confirm_delete.clone() {
             let name = self.instance(&id).map(|i| i.name.clone()).unwrap_or_default();
@@ -1475,6 +2090,46 @@ impl App {
             PickFor::Java => {
                 self.settings.java_path = path.display().to_string();
                 self.save_settings();
+            }
+            PickFor::LocalPlugin(id) => {
+                if let Some(pack) = self.server_pack(&id).cloned() {
+                    match tl_core::serverpacks::add_local_plugin(&self.paths, &pack, &path) {
+                        Ok(name) => self.toast(format!("Added {name} to {}", pack.name), false),
+                        Err(e) => self.toast(format!("{e:#}"), true),
+                    }
+                }
+            }
+            PickFor::ServerFolder => self.new_pack.folder = path.display().to_string(),
+            PickFor::InstanceJava(id) => {
+                if let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) {
+                    inst.java_path = path.display().to_string();
+                    let _ = inst.save(&self.paths);
+                }
+            }
+            PickFor::Content(id, kind) => {
+                if let (Some(inst), Some(folder)) = (self.instance(&id).cloned(), kind.folder()) {
+                    match instance::add_content(&self.paths, &inst, folder, &path) {
+                        Ok(name) => self.toast(format!("Added {name} to {}", inst.name), false),
+                        Err(e) => self.toast(format!("{e:#}"), true),
+                    }
+                }
+            }
+            PickFor::WorldZip(id) => {
+                let Some(inst) = self.instance(&id).cloned() else { return };
+                let paths = self.paths.clone();
+                self.job("Adding a world", move |p| {
+                    let name = tl_core::worlds::add_from_zip(&inst.game_dir(&paths), &path, p)?;
+                    Ok(format!("Added world {name} to {}", inst.name))
+                });
+            }
+            PickFor::WorldBackup(id, folder) => {
+                let Some(inst) = self.instance(&id).cloned() else { return };
+                let paths = self.paths.clone();
+                let dest = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) { path } else { path.with_extension("zip") };
+                self.job(format!("Backing up {folder}"), move |p| {
+                    tl_core::worlds::backup(&inst.game_dir(&paths), &folder, &dest, p)?;
+                    Ok(format!("Saved the backup of {folder} as {}", dest.display()))
+                });
             }
             PickFor::ImportFolder => {
                 self.fetch(move || {

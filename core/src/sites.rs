@@ -5,12 +5,14 @@ use std::{collections::HashMap, path::Path};
 use anyhow::Result;
 use tl_common::Loader;
 
-use crate::{curseforge, modrinth, Progress};
+use crate::{curseforge, hangar, modrinth, Progress};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Site {
     Modrinth,
     CurseForge,
+    /// PaperMC's plugin site; it has plugins only.
+    Hangar,
 }
 
 impl Site {
@@ -18,6 +20,7 @@ impl Site {
         match self {
             Site::Modrinth => "Modrinth",
             Site::CurseForge => "CurseForge",
+            Site::Hangar => "Hangar",
         }
     }
 }
@@ -26,6 +29,37 @@ impl Site {
 pub enum Kind {
     Mod,
     Modpack,
+    ResourcePack,
+    Shader,
+    World,
+    /// Server plugins (Paper, Spigot and relatives).
+    Plugin,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Mod => "Mods",
+            Kind::Modpack => "Modpacks",
+            Kind::ResourcePack => "Resource packs",
+            Kind::Shader => "Shaders",
+            Kind::World => "Worlds",
+            Kind::Plugin => "Plugins",
+        }
+    }
+
+    /// Folder of an instance these are installed into; None for modpacks,
+    /// which become instances of their own.
+    pub fn folder(self) -> Option<&'static str> {
+        match self {
+            Kind::Mod => Some("mods"),
+            Kind::Modpack => None,
+            Kind::ResourcePack => Some("resourcepacks"),
+            Kind::Shader => Some("shaderpacks"),
+            Kind::World => Some("saves"),
+            Kind::Plugin => Some("plugins"),
+        }
+    }
 }
 
 /// One search result.
@@ -57,14 +91,20 @@ pub fn search(site: Site, cf_key: &str, query: &str, kind: Kind, mc: Option<&str
     match site {
         Site::Modrinth => modrinth::search(query, kind, mc, loader),
         Site::CurseForge => curseforge::search(cf_key, query, kind, mc, loader),
+        Site::Hangar if kind == Kind::Plugin => hangar::search(query, mc),
+        Site::Hangar => anyhow::bail!("Hangar only has plugins. Choose Modrinth or CurseForge."),
     }
 }
 
 /// Files of a project that fit the Minecraft version and loader, newest first.
-pub fn files(site: Site, cf_key: &str, id: &str, mc: Option<&str>, loader: Option<Loader>) -> Result<Vec<SiteFile>> {
+pub fn files(site: Site, cf_key: &str, id: &str, kind: Kind, mc: Option<&str>, loader: Option<Loader>) -> Result<Vec<SiteFile>> {
     match site {
-        Site::Modrinth => modrinth::files(id, mc, loader),
+        Site::Modrinth => modrinth::files(id, kind, mc, loader),
+        // CurseForge tags plugin files with few game versions, so plugins
+        // are not filtered by version there.
+        Site::CurseForge if kind == Kind::Plugin => curseforge::files(cf_key, id, None, None),
         Site::CurseForge => curseforge::files(cf_key, id, mc, loader),
+        Site::Hangar => hangar::files(id, mc),
     }
 }
 

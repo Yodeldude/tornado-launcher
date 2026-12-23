@@ -21,6 +21,8 @@ const CLASS_MODS: u64 = 6;
 const CLASS_MODPACKS: u64 = 4471;
 const CLASS_RESOURCE_PACKS: u64 = 12;
 const CLASS_SHADERS: u64 = 6552;
+const CLASS_WORLDS: u64 = 17;
+const CLASS_PLUGINS: u64 = 5;
 
 fn need_key(key: &str) -> Result<&str> {
     let key = key.trim();
@@ -63,7 +65,14 @@ fn post(key: &str, path: &str, body: Value) -> Result<Value> {
 }
 
 pub fn search(key: &str, query: &str, kind: Kind, mc: Option<&str>, loader: Option<Loader>) -> Result<Vec<Hit>> {
-    let class = if kind == Kind::Mod { CLASS_MODS } else { CLASS_MODPACKS };
+    let class = match kind {
+        Kind::Mod => CLASS_MODS,
+        Kind::Modpack => CLASS_MODPACKS,
+        Kind::ResourcePack => CLASS_RESOURCE_PACKS,
+        Kind::Shader => CLASS_SHADERS,
+        Kind::World => CLASS_WORLDS,
+        Kind::Plugin => CLASS_PLUGINS,
+    };
     let mut q = vec![
         ("gameId", MINECRAFT.to_string()),
         ("classId", class.to_string()),
@@ -75,7 +84,7 @@ pub fn search(key: &str, query: &str, kind: Kind, mc: Option<&str>, loader: Opti
     if let Some(mc) = mc.filter(|m| !m.is_empty()) {
         q.push(("gameVersion", mc.to_string()));
     }
-    if let Some(t) = loader.and_then(loader_type) {
+    if let Some(t) = loader.and_then(loader_type).filter(|_| kind == Kind::Mod) {
         q.push(("modLoaderType", t.to_string()));
     }
     let body = get(key, "/mods/search", &q)?;
@@ -179,6 +188,79 @@ pub fn lookup_files(key: &str, files: &[(String, &Path)]) -> Result<HashMap<Stri
         }
     }
     Ok(out)
+}
+
+/// For local mod files, finds a newer file of the same mod that fits the
+/// Minecraft version and loader. Takes `(sha1, path)` pairs; returns how
+/// many files CurseForge recognised and a newer file for those that have
+/// one. Mods whose authors block outside downloads are left out.
+pub fn newer_files(key: &str, files: &[(String, &Path)], mc: &str, loader: Loader, p: &Progress) -> Result<(usize, Vec<(String, crate::updates::Newer)>)> {
+    let mut by_print: HashMap<u64, String> = HashMap::new();
+    for (sha1, path) in files {
+        p.check()?;
+        by_print.insert(fingerprint(&fs::read(path)?) as u64, sha1.clone());
+    }
+    let prints: Vec<u64> = by_print.keys().copied().collect();
+    let channel_of = |f: &Value| match f["releaseType"].as_u64() {
+        Some(2) => "beta",
+        Some(3) => "alpha",
+        _ => "release",
+    };
+    // (sha1, mod id, file id, file date, channel) of every recognised file.
+    let mut matched: Vec<(String, u64, u64, String, &str)> = vec![];
+    for chunk in prints.chunks(200) {
+        let body = post(key, "/fingerprints", json!({"fingerprints": chunk}))?;
+        for m in body["data"]["exactMatches"].as_array().cloned().unwrap_or_default() {
+            let f = &m["file"];
+            let (Some(print), Some(mod_id), Some(file_id)) = (f["fileFingerprint"].as_u64(), f["modId"].as_u64(), f["id"].as_u64()) else { continue };
+            if let Some(sha1) = by_print.get(&print) {
+                matched.push((sha1.clone(), mod_id, file_id, f["fileDate"].as_str().unwrap_or_default().to_string(), channel_of(f)));
+            }
+        }
+    }
+    let mut q = vec![("pageSize", "50".to_string()), ("gameVersion", mc.to_string())];
+    if let Some(t) = loader_type(loader) {
+        q.push(("modLoaderType", t.to_string()));
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((sha1, mod_id, file_id, date, old_channel)) = matched.get(i) else { break };
+                if p.check().is_err() {
+                    break;
+                }
+                let Ok(body) = get(key, &format!("/mods/{mod_id}/files"), &q) else { continue };
+                let newest = body["data"].as_array().and_then(|a| a.iter().max_by_key(|f| f["fileDate"].as_str().unwrap_or_default().to_string()).cloned());
+                let Some(f) = newest else { continue };
+                if f["id"].as_u64() == Some(*file_id) || f["fileDate"].as_str().unwrap_or_default() <= date.as_str() {
+                    continue;
+                }
+                let (Some(url), Some(name)) = (f["downloadUrl"].as_str(), f["fileName"].as_str()) else { continue };
+                if !tl_common::valid_url(url) {
+                    continue;
+                }
+                let channel = channel_of(&f);
+                found.lock().unwrap().push((
+                    sha1.clone(),
+                    crate::updates::Newer {
+                        file_name: name.to_string(),
+                        version: f["displayName"].as_str().unwrap_or(name).to_string(),
+                        channel: channel.to_string(),
+                        old_channel: old_channel.to_string(),
+                        url: url.to_string(),
+                        sha1: file_sha1(&f),
+                        size: f["fileLength"].as_u64().unwrap_or(0),
+                        site: Site::CurseForge,
+                    },
+                ));
+            });
+        }
+    });
+    p.check()?;
+    Ok((matched.len(), found.into_inner().unwrap()))
 }
 
 /// Installs a CurseForge modpack zip as a new instance.

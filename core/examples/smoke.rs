@@ -131,7 +131,7 @@ fn main() -> Result<()> {
             // One real mod from Modrinth, two files that exist nowhere else.
             let hits = modrinth::search("sodium", sites::Kind::Mod, Some("1.21.1"), Some(Loader::Fabric))?;
             let hit = hits.iter().find(|h| h.title == "Sodium").ok_or_else(|| anyhow!("sodium not found"))?;
-            let files = modrinth::files(&hit.id, Some("1.21.1"), Some(Loader::Fabric))?;
+            let files = modrinth::files(&hit.id, tl_core::sites::Kind::Mod, Some("1.21.1"), Some(Loader::Fabric))?;
             let f = &files[0];
             println!("modrinth file: {} {} bytes", f.file_name, f.size);
             net::download(&net::Download { url: f.url.clone().unwrap(), path: game.join("mods").join(&f.file_name), sha1: f.sha1.clone(), size: Some(f.size) }, &p)?;
@@ -196,7 +196,7 @@ fn main() -> Result<()> {
             let key = std::env::var("TL_CF_KEY")?;
             let hits = sites::search(Site::CurseForge, &key, &args[2], Kind::Mod, Some("1.20.1"), Some(Loader::Forge))?;
             println!("mods: {} hits; first: {:?}", hits.len(), hits.iter().take(3).map(|h| format!("{} ({} dl)", h.title, h.downloads)).collect::<Vec<_>>());
-            let files = sites::files(Site::CurseForge, &key, &hits[0].id, Some("1.20.1"), Some(Loader::Forge))?;
+            let files = sites::files(Site::CurseForge, &key, &hits[0].id, Kind::Mod, Some("1.20.1"), Some(Loader::Forge))?;
             println!("files: {}; first: {} url={} sha1={} versions={:?}", files.len(), files[0].file_name, files[0].url.is_some(), files[0].sha1.is_some(), files[0].game_versions);
             let f = files.iter().find(|f| f.url.is_some()).ok_or_else(|| anyhow!("no downloadable file"))?;
             let dest = paths.cache().join(&f.file_name);
@@ -210,7 +210,7 @@ fn main() -> Result<()> {
             }
             let packs = sites::search(Site::CurseForge, &key, &args[3], Kind::Modpack, None, None)?;
             println!("modpacks: {} hits; first: {:?}", packs.len(), packs.iter().take(3).map(|h| h.title.clone()).collect::<Vec<_>>());
-            let pf = sites::files(Site::CurseForge, &key, &packs[0].id, None, None)?;
+            let pf = sites::files(Site::CurseForge, &key, &packs[0].id, Kind::Modpack, None, None)?;
             let f = pf.iter().find(|f| f.url.is_some()).ok_or_else(|| anyhow!("no downloadable pack file"))?;
             println!("pack file: {} ({} bytes) {:?}", f.file_name, f.size, f.game_versions);
             let zip = paths.cache().join(&f.file_name);
@@ -221,6 +221,81 @@ fn main() -> Result<()> {
             let _ = w.join();
             let inst = r?;
             println!("installed pack {} -> {} ({} mods)", inst.id, inst.version_id, instance::list_mods(&paths, &inst).len());
+        }
+        Some("modupdates") => {
+            let inst = instance::list(&paths).into_iter().find(|i| i.id == args[2]).ok_or_else(|| anyhow!("no such instance"))?;
+            let mods = inst.game_dir(&paths).join("mods");
+            let key = std::env::var("TL_CF_KEY").unwrap_or_default();
+            let (updates, known) = tl_core::updates::check(&mods, &inst.mc_version, inst.loader, &key, &p)?;
+            println!("{} mods, {} recognised, {} updates", instance::list_mods(&paths, &inst).len(), known, updates.len());
+            for u in &updates {
+                println!("  {:<10} {} -> {} [{}] {}", u.site.label(), u.old_file, u.new_file, u.channel, u.version);
+            }
+            if args.get(3).map(String::as_str) == Some("apply") {
+                let n = tl_core::updates::apply(&paths, &mods, &updates, &p)?;
+                println!("applied {n}; now {} mods", instance::list_mods(&paths, &inst).len());
+                let (again, _) = tl_core::updates::check(&mods, &inst.mc_version, inst.loader, &key, &p)?;
+                println!("updates left after applying: {}", again.len());
+            }
+        }
+        Some("selfupdate") => {
+            let exe = PathBuf::from(&args[3]);
+            match tl_core::selfupdate::check("Yodeldude/tornado-launcher", &args[2])? {
+                None => println!("no newer release than {}", args[2]),
+                Some(r) => {
+                    println!("newer: {} ({} bytes, sha256 known: {})", r.version, r.size, r.sha256.is_some());
+                    tl_core::selfupdate::install(&r, &exe, &p)?;
+                    println!("installed over {} -> {} bytes", exe.display(), std::fs::metadata(&exe)?.len());
+                }
+            }
+        }
+        Some("content") => {
+            use tl_core::sites::{self, Kind, Site};
+            let key = std::env::var("TL_CF_KEY").unwrap_or_default();
+            for (site, kind, q) in [
+                (Site::Modrinth, Kind::ResourcePack, "faithful"),
+                (Site::Modrinth, Kind::Shader, "complementary"),
+                (Site::CurseForge, Kind::ResourcePack, "faithful"),
+                (Site::CurseForge, Kind::Shader, "complementary"),
+                (Site::CurseForge, Kind::World, "skyblock"),
+            ] {
+                let hits = sites::search(site, &key, q, kind, Some("1.21.1"), None)?;
+                let files = sites::files(site, &key, &hits[0].id, kind, Some("1.21.1"), None)?;
+                println!("{:<10} {:<14} {} hits; first {:?}; {} files; first file {:?} url={}", site.label(), kind.label(), hits.len(), hits[0].title, files.len(), files.first().map(|f| f.file_name.clone()), files.first().is_some_and(|f| f.url.is_some()));
+                if kind == Kind::World {
+                    let f = files.iter().find(|f| f.url.is_some()).ok_or_else(|| anyhow!("no downloadable world"))?;
+                    let zip = paths.cache().join(&f.file_name);
+                    tl_core::net::download(&tl_core::net::Download { url: f.url.clone().unwrap(), path: zip.clone(), sha1: f.sha1.clone(), size: Some(f.size) }, &p)?;
+                    let game = paths.cache().join("world-test");
+                    let name = tl_core::worlds::add_from_zip(&game, &zip, &p)?;
+                    println!("world added as {name:?}; listed: {:?}", tl_core::worlds::list(&game).iter().map(|w| (w.folder.clone(), w.size)).collect::<Vec<_>>());
+                }
+            }
+            println!("modrinth worlds: {:?}", sites::search(Site::Modrinth, &key, "x", Kind::World, None, None).err().map(|e| e.to_string()));
+        }
+        Some("plugins") => {
+            use tl_core::{serverpacks, sites::{self, Kind, Site}};
+            let key = std::env::var("TL_CF_KEY").unwrap_or_default();
+            let pack = serverpacks::create(&paths, "Smoke server", "1.21.1", "Paper", "")?;
+            let dir = pack.plugins_dir(&paths);
+            for (site, q) in [(Site::Modrinth, "luckperms"), (Site::Hangar, "viaversion"), (Site::CurseForge, "worldedit")] {
+                let hits = sites::search(site, &key, q, Kind::Plugin, Some("1.21.1"), None)?;
+                let files = sites::files(site, &key, &hits[0].id, Kind::Plugin, Some("1.21.1"), None)?;
+                // The oldest fitting file, so that an update exists.
+                let f = files.iter().rev().find(|f| f.url.is_some() && f.file_name.ends_with(".jar")).ok_or_else(|| anyhow!("no downloadable plugin file on {}", site.label()))?;
+                tl_core::net::download(&tl_core::net::Download { url: f.url.clone().unwrap(), path: dir.join(&f.file_name), sha1: f.sha1.clone(), size: (f.size > 0).then_some(f.size) }, &p)?;
+                println!("{:<10} {} hits; first {:?}; {} files; installed {} ({} bytes)", site.label(), hits.len(), hits[0].title, files.len(), f.file_name, f.size);
+            }
+            println!("plugins: {:?}", serverpacks::list_plugins(&paths, &pack).iter().map(|f| f.file_name.clone()).collect::<Vec<_>>());
+            let (updates, known) = tl_core::updates::check_plugins(&dir, &pack.mc_version, &p)?;
+            println!("{known} recognised, {} updates", updates.len());
+            for u in &updates {
+                println!("  {} -> {} [{}]", u.old_file, u.new_file, u.channel);
+            }
+            let n = tl_core::updates::apply(&paths, &dir, &updates, &p)?;
+            println!("applied {n}: {:?}", serverpacks::list_plugins(&paths, &pack).iter().map(|f| f.file_name.clone()).collect::<Vec<_>>());
+            println!("hangar mods: {:?}", sites::search(Site::Hangar, &key, "x", Kind::Mod, None, None).err().map(|e| e.to_string()));
+            serverpacks::delete(&paths, &pack)?;
         }
         Some("discover") => {
             for d in tl_core::import::discover() {

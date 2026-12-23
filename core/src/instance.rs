@@ -34,6 +34,13 @@ pub struct Instance {
     /// 0 means "use the default from Settings".
     #[serde(default)]
     pub memory_mb: u32,
+    /// Java program for this instance; empty means the one from Settings,
+    /// or the Java that Mojang ships for the game version.
+    #[serde(default)]
+    pub java_path: String,
+    /// Extra Java options for this instance, added after those in Settings.
+    #[serde(default)]
+    pub jvm_args: String,
     #[serde(default)]
     pub pack: Option<PackLink>,
     #[serde(default)]
@@ -104,6 +111,8 @@ pub fn create(paths: &Paths, name: &str, mc_version: &str, loader: Loader, loade
         loader_version: loader_version.to_string(),
         version_id: String::new(),
         memory_mb: 0,
+        java_path: String::new(),
+        jvm_args: String::new(),
         pack: None,
         created: now(),
         last_played: 0,
@@ -181,6 +190,63 @@ pub fn remove_mod(paths: &Paths, inst: &Instance, file_name: &str) -> Result<()>
     }
     fs::remove_file(inst.game_dir(paths).join("mods").join(file_name))?;
     Ok(())
+}
+
+/// A resource pack or shader pack: a zip file or a folder.
+pub struct ContentFile {
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+/// Folders of an instance that hold add-on files the launcher manages.
+const CONTENT_FOLDERS: [&str; 2] = ["resourcepacks", "shaderpacks"];
+
+/// Lists the resource packs or shader packs of an instance.
+pub fn list_content(paths: &Paths, inst: &Instance, folder: &str) -> Vec<ContentFile> {
+    let mut out = vec![];
+    if !CONTENT_FOLDERS.contains(&folder) {
+        return out;
+    }
+    if let Ok(rd) = fs::read_dir(inst.game_dir(paths).join(folder)) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Ok(meta) = e.metadata() else { continue };
+            // Shader packs keep their settings in .txt files beside them.
+            if name.starts_with('.') || (meta.is_file() && !name.to_lowercase().ends_with(".zip")) {
+                continue;
+            }
+            out.push(ContentFile { name, size: if meta.is_file() { meta.len() } else { 0 }, is_dir: meta.is_dir() });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+pub fn remove_content(paths: &Paths, inst: &Instance, folder: &str, name: &str) -> Result<()> {
+    if !CONTENT_FOLDERS.contains(&folder) || !tl_common::valid_filename(name) {
+        bail!("bad file name");
+    }
+    let path = inst.game_dir(paths).join(folder).join(name);
+    if path.is_dir() {
+        fs::remove_dir_all(path)?;
+    } else {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+/// Copies a resource pack or shader pack zip from anywhere on disk into
+/// the instance.
+pub fn add_content(paths: &Paths, inst: &Instance, folder: &str, source: &std::path::Path) -> Result<String> {
+    if !CONTENT_FOLDERS.contains(&folder) {
+        bail!("bad folder");
+    }
+    let name = source.file_name().and_then(|n| n.to_str()).filter(|n| tl_common::valid_filename(n)).context("that file name cannot be used")?.to_string();
+    let dir = inst.game_dir(paths).join(folder);
+    fs::create_dir_all(&dir)?;
+    fs::copy(source, dir.join(&name))?;
+    Ok(name)
 }
 
 /// Copies a mod jar from anywhere on disk into the instance.

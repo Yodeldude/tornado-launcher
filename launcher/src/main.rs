@@ -82,6 +82,7 @@ impl<T> Loadable<T> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Instances,
+    ServerPacks,
     Browse,
     Server,
     Accounts,
@@ -96,6 +97,17 @@ pub enum PickFor {
     PackFile,
     ImportFolder,
     Java,
+    InstanceJava(String),
+    /// A plugin jar for a server pack.
+    LocalPlugin(String),
+    /// An existing server folder for a new server pack.
+    ServerFolder,
+    /// A resource pack or shader pack file for an instance.
+    Content(String, Kind),
+    /// A zip that holds a world, for an instance.
+    WorldZip(String),
+    /// Where to save the backup of (instance, world folder).
+    WorldBackup(String, String),
 }
 
 pub enum Msg {
@@ -114,6 +126,13 @@ pub enum Msg {
     Update(String, Option<u32>),
     Picked(PickFor, Option<PathBuf>),
     Discovered(Vec<tl_core::import::Detected>),
+    /// Mod updates found for an instance, and how many mods were recognised.
+    ModUpdates(String, Result<(Vec<tl_core::updates::ModUpdate>, usize)>),
+    /// A check for a newer launcher finished; true when the user asked.
+    SelfUpdate(bool, Result<Option<tl_core::selfupdate::Release>>),
+    SelfUpdated,
+    /// Plugin updates found for a server pack.
+    PluginUpdates(String, Result<(Vec<tl_core::updates::ModUpdate>, usize)>),
     /// An instance of another launcher was read; the folder is a temporary
     /// one to delete afterwards when it came out of an archive.
     ImportDetected(Result<(tl_core::import::Detected, Option<PathBuf>)>),
@@ -135,6 +154,34 @@ pub struct Toast {
     pub text: String,
     pub error: bool,
     pub at: Instant,
+}
+
+/// GitHub repository the launcher updates itself from.
+pub const REPO: &str = "Yodeldude/tornado-launcher";
+
+/// What the instance page shows below its buttons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InstView {
+    Mods,
+    ResourcePacks,
+    Shaders,
+    Worlds,
+    Options,
+}
+
+/// Mod updates found for one instance; the flag says whether to apply each.
+pub struct ModUpdateState {
+    pub instance: String,
+    pub state: Loadable<(Vec<(tl_core::updates::ModUpdate, bool)>, usize)>,
+}
+
+/// The "New server pack" window.
+pub struct NewServerPack {
+    pub open: bool,
+    pub name: String,
+    pub mc: String,
+    pub platform: String,
+    pub folder: String,
 }
 
 /// The "Import" window.
@@ -164,6 +211,8 @@ pub struct Browse {
     pub kind: Kind,
     pub query: String,
     pub target: Option<String>,
+    /// Server pack that plugins are installed into.
+    pub plugin_target: Option<String>,
     pub seq: u64,
     pub results: Loadable<Vec<Hit>>,
     pub selected: Option<Hit>,
@@ -218,6 +267,19 @@ pub struct App {
     pub versions: Loadable<Vec<VersionEntry>>,
     pub new_inst: NewInstance,
     pub import: ImportState,
+    pub server_packs: Vec<tl_core::serverpacks::ServerPack>,
+    pub selected_pack: Option<String>,
+    pub new_pack: NewServerPack,
+    pub confirm_delete_server_pack: Option<String>,
+    pub plugin_updates: Option<ModUpdateState>,
+    pub inst_view: InstView,
+    pub mod_updates: Option<ModUpdateState>,
+    /// Worlds of (instance id), read at the given time.
+    pub worlds_cache: Option<(String, Instant, Vec<tl_core::worlds::World>)>,
+    /// Where this program is on disk, noted at start.
+    pub exe: Option<PathBuf>,
+    pub self_update: Option<tl_core::selfupdate::Release>,
+    pub self_update_done: bool,
     pub browse: Browse,
     pub server: ServerTab,
     pub game: Option<Game>,
@@ -273,11 +335,23 @@ impl App {
                 loaded_for: None,
             },
             import: ImportState { open: false, found: Loadable::Idle, filter: String::new(), confirm: None },
+            server_packs: vec![],
+            selected_pack: None,
+            new_pack: NewServerPack { open: false, name: String::new(), mc: String::new(), platform: "Paper".into(), folder: String::new() },
+            confirm_delete_server_pack: None,
+            plugin_updates: None,
+            inst_view: InstView::Mods,
+            mod_updates: None,
+            worlds_cache: None,
+            exe: std::env::current_exe().ok(),
+            self_update: None,
+            self_update_done: false,
             browse: Browse {
                 site: Site::Modrinth,
                 kind: Kind::Mod,
                 query: String::new(),
                 target: None,
+                plugin_target: None,
                 seq: 0,
                 results: Loadable::Idle,
                 selected: None,
@@ -312,6 +386,7 @@ impl App {
             app.tab = match std::env::var("TORNADO_TAB").as_deref() {
                 Ok("browse") => Tab::Browse,
                 Ok("server") => Tab::Server,
+                Ok("serverpacks") => Tab::ServerPacks,
                 Ok("accounts") => Tab::Accounts,
                 Ok("settings") => Tab::Settings,
                 _ => Tab::Instances,
@@ -321,6 +396,35 @@ impl App {
                 app.new_inst.loader = Loader::Fabric;
                 app.versions = Loadable::Loading;
                 app.fetch(|| Msg::Versions(tl_core::mojang::version_list()));
+            }
+            if let Ok(id) = std::env::var("TORNADO_SELECT") {
+                app.selected = Some(id);
+            }
+            app.inst_view = match std::env::var("TORNADO_VIEW").as_deref() {
+                Ok("resourcepacks") => InstView::ResourcePacks,
+                Ok("shaders") => InstView::Shaders,
+                Ok("worlds") => InstView::Worlds,
+                Ok("options") => InstView::Options,
+                _ => InstView::Mods,
+            };
+            if let (Some(id), true) = (app.selected.clone(), std::env::var_os("TORNADO_CHECK_MODS").is_some()) {
+                app.check_mod_updates(id);
+            }
+            app.browse.kind = match std::env::var("TORNADO_KIND").as_deref() {
+                Ok("shaders") => Kind::Shader,
+                Ok("resourcepacks") => Kind::ResourcePack,
+                Ok("worlds") => Kind::World,
+                Ok("plugins") => Kind::Plugin,
+                _ => app.browse.kind,
+            };
+            app.reload_server_packs();
+            app.browse.plugin_target = app.selected_pack.clone();
+            if app.browse.kind != Kind::Mod {
+                app.browse.target = app.selected.clone();
+            }
+            // Lets a picture show the update notice: pretend to be older.
+            if let Ok(version) = std::env::var("TORNADO_PRETEND_VERSION") {
+                app.fetch(move || Msg::SelfUpdate(false, tl_core::selfupdate::check(REPO, &version)));
             }
             if std::env::var_os("TORNADO_IMPORT").is_some() {
                 app.open_import();
@@ -332,8 +436,39 @@ impl App {
                 app.browse.query = q;
             }
         }
+        app.reload_server_packs();
         app.check_updates();
+        if let Some(exe) = &app.exe {
+            tl_core::selfupdate::clean_up(exe);
+        }
+        if app.shot.is_none() && std::env::var_os("TORNADO_NO_UPDATE").is_none() {
+            app.check_self_update(false);
+        }
         app
+    }
+
+    /// Looks for a newer launcher on GitHub. `asked` is true when the user
+    /// pressed the button, so the answer is always shown.
+    pub fn check_self_update(&mut self, asked: bool) {
+        self.fetch(move || Msg::SelfUpdate(asked, tl_core::selfupdate::check(REPO, tl_core::LAUNCHER_VERSION)));
+    }
+
+    fn install_self_update(&mut self) {
+        let (Some(release), Some(exe)) = (self.self_update.clone(), self.exe.clone()) else { return };
+        let tx = self.tx.clone();
+        self.job("Updating the launcher", move |p| {
+            tl_core::selfupdate::install(&release, &exe, p)?;
+            let _ = tx.send(Msg::SelfUpdated);
+            Ok(format!("Version {} is installed. Restart the launcher to use it.", release.version))
+        });
+    }
+
+    fn restart(&mut self) {
+        let Some(exe) = self.exe.clone() else { return };
+        match std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn() {
+            Ok(_) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.toast(format!("Could not restart: {e}. Close the launcher and open it again."), true),
+        }
     }
 
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
@@ -388,6 +523,17 @@ impl App {
         }
     }
 
+    pub fn reload_server_packs(&mut self) {
+        self.server_packs = tl_core::serverpacks::list(&self.paths);
+        if !self.server_packs.iter().any(|p| Some(&p.id) == self.selected_pack.as_ref()) {
+            self.selected_pack = self.server_packs.first().map(|p| p.id.clone());
+        }
+    }
+
+    pub fn server_pack(&self, id: &str) -> Option<&tl_core::serverpacks::ServerPack> {
+        self.server_packs.iter().find(|p| p.id == id)
+    }
+
     pub fn instance(&self, id: &str) -> Option<&Instance> {
         self.instances.iter().find(|i| i.id == id)
     }
@@ -429,6 +575,12 @@ impl App {
         self.fetch(move || Msg::Picked(purpose, dialog.pick_file()));
     }
 
+    /// Asks where to save a file.
+    pub fn pick_save(&self, purpose: PickFor, title: &str, file_name: &str) {
+        let dialog = rfd::FileDialog::new().set_title(title).set_file_name(file_name);
+        self.fetch(move || Msg::Picked(purpose, dialog.save_file()));
+    }
+
     pub fn pick_folder(&self, purpose: PickFor, title: &str) {
         let dialog = rfd::FileDialog::new().set_title(title);
         self.fetch(move || Msg::Picked(purpose, dialog.pick_folder()));
@@ -466,6 +618,8 @@ impl App {
             Msg::ServerName(r) => self.server.name.set(r),
             Msg::Done { job, result, log } => {
                 self.jobs.retain(|j| j.id != job);
+                self.worlds_cache = None;
+                self.reload_server_packs();
                 self.activity.extend(log);
                 self.reload_instances();
                 match result {
@@ -549,6 +703,37 @@ impl App {
                 }
             }
             Msg::Discovered(list) => self.import.found = Loadable::Ready(list),
+            Msg::ModUpdates(instance, r) => {
+                if let Some(st) = self.mod_updates.as_mut().filter(|s| s.instance == instance) {
+                    st.state.set(r.map(|(list, known)| (list.into_iter().map(|u| { let on = u.same_or_more_stable(); (u, on) }).collect(), known)));
+                }
+            }
+            Msg::SelfUpdate(asked, r) => match r {
+                Ok(Some(release)) => {
+                    if asked {
+                        self.toast(format!("Version {} is available. Press \"Update launcher\" on the left.", release.version), false);
+                    }
+                    self.self_update = Some(release);
+                }
+                Ok(None) => {
+                    if asked {
+                        self.toast("You have the newest version", false);
+                    }
+                }
+                Err(e) => {
+                    if asked {
+                        self.toast(format!("Could not check for a newer launcher: {e:#}"), true);
+                    } else {
+                        self.activity.push(format!("Could not check for a newer launcher: {e:#}"));
+                    }
+                }
+            },
+            Msg::SelfUpdated => self.self_update_done = true,
+            Msg::PluginUpdates(pack, r) => {
+                if let Some(st) = self.plugin_updates.as_mut().filter(|s| s.instance == pack) {
+                    st.state.set(r.map(|(list, known)| (list.into_iter().map(|u| { let on = u.same_or_more_stable(); (u, on) }).collect(), known)));
+                }
+            }
             Msg::ImportDetected(r) => match r {
                 Ok((d, temp)) => self.import_detected(d, temp),
                 Err(e) => self.toast(format!("{e:#}"), true),
@@ -577,7 +762,8 @@ impl App {
         ui.add_space(12.0);
         for (tab, label) in [
             (Tab::Instances, "Instances"),
-            (Tab::Browse, "Mods & modpacks"),
+            (Tab::ServerPacks, "Server packs"),
+            (Tab::Browse, "Mods & more"),
             (Tab::Server, "My server"),
             (Tab::Accounts, "Accounts"),
             (Tab::Settings, "Settings"),
@@ -603,6 +789,20 @@ impl App {
                 }
             }
             ui.separator();
+            if let Some(release) = self.self_update.clone() {
+                if self.self_update_done {
+                    if ui.add_enabled(self.game.is_none() && !self.busy(), egui::Button::new("Restart to finish")).clicked() {
+                        self.restart();
+                    }
+                    ui.label(egui::RichText::new(format!("Version {} is installed", release.version)).color(GOOD).small());
+                } else {
+                    if ui.add_enabled(!self.busy(), egui::Button::new(egui::RichText::new("Update launcher").strong())).clicked() {
+                        self.install_self_update();
+                    }
+                    ui.label(egui::RichText::new(format!("Version {} is available", release.version)).color(ACCENT).small());
+                }
+                ui.separator();
+            }
         });
     }
 
@@ -696,6 +896,7 @@ impl eframe::App for App {
         });
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Instances => self.tab_instances(ui),
+            Tab::ServerPacks => self.tab_server_packs(ui),
             Tab::Browse => self.tab_browse(ui),
             Tab::Server => self.tab_server(ui),
             Tab::Accounts => self.tab_accounts(ui),
@@ -728,7 +929,7 @@ impl App {
             let _ = std::fs::write(&path, data);
             self.shot = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if self.frames == 80 {
+        } else if self.frames == std::env::var("TORNADO_SHOT_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(80) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
     }

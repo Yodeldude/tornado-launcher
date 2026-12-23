@@ -24,6 +24,18 @@ Windows and Linux builds for other people come from `.github/workflows/build.yml
 - Searches and installs mods and modpacks from Modrinth and CurseForge
   (CurseForge needs an API key in Settings).
 - Installs, updates and uploads custom modpacks on the pack server.
+- Checks the mods of an instance for newer versions on Modrinth and
+  CurseForge and updates the ones you tick. Updates that would move a mod
+  from a release to a beta or alpha start unticked.
+- Installs resource packs, shader packs and worlds (worlds from CurseForge),
+  backs a world up to a zip, and adds a world from a zip.
+- Server packs: sets of plugins for a Paper, Purpur or Spigot server, kept
+  in the launcher or placed straight into an existing server folder.
+  Plugins come from Modrinth, Hangar and CurseForge; plugins that Modrinth
+  recognises can be checked for updates.
+- Each instance can have its own memory, Java program and Java options.
+- Updates itself from this repository's releases: "Update launcher" appears
+  in the side bar when a newer version exists.
 - Imports instances from other launchers (Instances, "Import…"): Prism,
   MultiMC, the CurseForge app, the Modrinth app, ATLauncher, FTB, GDLauncher,
   Technic and the official launcher. It lists the ones found on the
