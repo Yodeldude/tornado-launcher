@@ -1,0 +1,28 @@
+# Builds the launcher for Windows and Linux. Run it from the Actions tab,
+# or push a tag such as v0.1.0. The binaries appear as workflow artifacts.
+name: build
+on:
+  workflow_dispatch: {}
+  push:
+    tags: ["v*"]
+jobs:
+  launcher:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            file: target/release/tornado-launcher.exe
+            name: tornado-launcher-windows
+          - os: ubuntu-22.04
+            file: target/release/tornado-launcher
+            name: tornado-launcher-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p tornado-launcher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.file }}

@@ -1,0 +1,18 @@
+[package]
+name = "tornado-packs"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tl-common = { path = "../common" }
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+hex.workspace = true
+anyhow.workspace = true
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "net", "signal"] }
+tokio-util = { version = "0.7", features = ["io"] }
+sha2 = "0.10"
+subtle = "2"
+getrandom = "0.2"

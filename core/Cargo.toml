@@ -1,0 +1,15 @@
+[package]
+name = "tl-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tl-common = { path = "../common" }
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+hex.workspace = true
+anyhow.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "gzip"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+md-5 = "0.10"

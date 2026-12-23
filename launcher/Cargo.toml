@@ -1,0 +1,12 @@
+[package]
+name = "tornado-launcher"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tl-core = { path = "../core" }
+anyhow.workspace = true
+eframe = { version = "0.31", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+rfd = "0.15"
+open = "5"
+dirs = "6"
