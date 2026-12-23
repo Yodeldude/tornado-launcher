@@ -3464,14 +3464,14 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tl-common"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tl-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "hex",
@@ -3568,7 +3568,7 @@ dependencies = [
 
 [[package]]
 name = "tornado-launcher"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "dirs",
@@ -3580,7 +3580,7 @@ dependencies = [
 
 [[package]]
 name = "tornado-packs"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "axum",

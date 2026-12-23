@@ -555,7 +555,7 @@ pub fn discover() -> Vec<Detected> {
     out
 }
 
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     let mut total = 0;
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.flatten() {
@@ -570,7 +570,7 @@ fn dir_size(dir: &Path) -> u64 {
     total
 }
 
-fn copy_tree(from: &Path, to: &Path, top: bool, p: &Progress) -> Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path, top: bool, p: &Progress) -> Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from).with_context(|| format!("cannot read {}", from.display()))?.flatten() {
         p.check()?;

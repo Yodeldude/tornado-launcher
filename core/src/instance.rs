@@ -121,6 +121,32 @@ pub fn create(paths: &Paths, name: &str, mc_version: &str, loader: Loader, loade
     Ok(inst)
 }
 
+/// Makes a copy of an instance under a new name: same game version,
+/// loader and settings, with its mods, worlds and options. The copy is
+/// not tied to the modpack the original came from, so it can be changed
+/// freely and no pack update will undo the changes.
+pub fn clone_instance(paths: &Paths, source: &Instance, name: &str, p: &Progress) -> Result<Instance> {
+    let mut copy = create(paths, name, &source.mc_version, source.loader, &source.loader_version)?;
+    copy.version_id = source.version_id.clone();
+    copy.memory_mb = source.memory_mb;
+    copy.java_path = source.java_path.clone();
+    copy.jvm_args = source.jvm_args.clone();
+    let result = (|| -> Result<()> {
+        p.stage(format!("Copying {}", source.name));
+        let from = source.game_dir(paths);
+        p.set_total(crate::import::dir_size(&from));
+        if from.is_dir() {
+            crate::import::copy_tree(&from, &copy.game_dir(paths), true, p)?;
+        }
+        copy.save(paths)
+    })();
+    if let Err(e) = result {
+        let _ = delete(paths, &copy);
+        return Err(e);
+    }
+    Ok(copy)
+}
+
 pub fn delete(paths: &Paths, inst: &Instance) -> Result<()> {
     let dir = inst.dir(paths);
     if !dir.starts_with(paths.instances()) || !tl_common::valid_filename(&inst.id) {

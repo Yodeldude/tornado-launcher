@@ -317,6 +317,11 @@ fn main() -> Result<()> {
             println!("{known} recognised, {} updates: {:?}", updates.len(), updates.iter().map(|u| format!("{} -> {}", u.old_file, u.new_file)).collect::<Vec<_>>());
             serverpacks::delete(&paths, &pack)?;
         }
+        Some("clone") => {
+            let inst = instance::list(&paths).into_iter().find(|i| i.id == args[2]).ok_or_else(|| anyhow!("no such instance"))?;
+            let copy = instance::clone_instance(&paths, &inst, &args[3], &p)?;
+            println!("cloned {} -> {} ({}), version {}, {} mods, pack link: {}", inst.id, copy.id, copy.name, copy.version_id, instance::list_mods(&paths, &copy).len(), copy.pack.is_some());
+        }
         Some("discover") => {
             for d in tl_core::import::discover() {
                 println!("{:<18} {:<38} mc={:<8} {:<9} {:<22} guessed={} {}", d.launcher, d.name.chars().take(38).collect::<String>(), d.mc_version, d.loader.label(), d.loader_version, d.guessed, d.game_dir.display());

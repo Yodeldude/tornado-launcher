@@ -288,6 +288,8 @@ pub struct App {
     pub offline_name: String,
     pub updates: HashMap<String, u32>,
     pub confirm_delete: Option<String>,
+    /// Instance being cloned and the name typed for the copy.
+    pub clone: Option<(String, String)>,
     pub confirm_delete_pack: Option<String>,
     /// Development aid: save a picture of the window to this file and quit.
     shot: Option<PathBuf>,
@@ -378,6 +380,7 @@ impl App {
             offline_name: String::new(),
             updates: HashMap::new(),
             confirm_delete: None,
+            clone: None,
             confirm_delete_pack: None,
             shot: std::env::var_os("TORNADO_SHOT").map(PathBuf::from),
             frames: 0,
@@ -426,6 +429,9 @@ impl App {
             // Lets a picture show the update notice: pretend to be older.
             if let Ok(version) = std::env::var("TORNADO_PRETEND_VERSION") {
                 app.fetch(move || Msg::SelfUpdate(false, tl_core::selfupdate::check(REPO, &version)));
+            }
+            if let (Some(id), true) = (app.selected.clone(), std::env::var_os("TORNADO_CLONE").is_some()) {
+                app.clone = Some((id, "My copy".into()));
             }
             if std::env::var_os("TORNADO_IMPORT").is_some() {
                 app.open_import();

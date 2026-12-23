@@ -57,6 +57,7 @@ enum InstAct {
     AddMod(String),
     Memory(String, u32),
     Upload(String),
+    Clone(String),
     /// Open the browse tab to find things of this kind for the instance.
     Find(String, Kind),
     CheckModUpdates(String),
@@ -253,6 +254,9 @@ impl App {
                 if ui.button("Upload as modpack").clicked() {
                     acts.push(InstAct::Upload(inst.id.clone()));
                 }
+                if ui.button("Clone").on_hover_text("Make a copy of this instance under a new name").clicked() {
+                    acts.push(InstAct::Clone(inst.id.clone()));
+                }
                 if ui.add_enabled(!running, egui::Button::new(RichText::new("Delete").color(BAD))).clicked() {
                     acts.push(InstAct::Delete(inst.id.clone()));
                 }
@@ -376,6 +380,11 @@ impl App {
                 if let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) {
                     inst.memory_mb = mem;
                     let _ = inst.save(&self.paths);
+                }
+            }
+            InstAct::Clone(id) => {
+                if let Some(inst) = self.instance(&id) {
+                    self.clone = Some((id.clone(), format!("{} copy", inst.name)));
                 }
             }
             InstAct::Upload(id) => {
@@ -821,6 +830,37 @@ impl App {
             if let Err(e) = result {
                 self.toast(format!("{e:#}"), true);
             }
+        }
+    }
+
+    fn clone_window(&mut self, ctx: &egui::Context) {
+        let Some((id, mut name)) = self.clone.take() else { return };
+        let Some(source) = self.instance(&id).cloned() else { return };
+        let (mut go, mut cancel) = (false, false);
+        let busy = self.busy();
+        egui::Window::new("Clone instance").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(format!("Name for the copy of \"{}\":", source.name));
+            let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(400.0));
+            if !field.has_focus() && !field.lost_focus() {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.label(dim("Copies its mods, worlds and settings. The copy does not follow the original's modpack updates.").small());
+            ui.horizontal(|ui| {
+                let ready = !name.trim().is_empty() && !busy;
+                go = (ui.add_enabled(ready, egui::Button::new(RichText::new("Clone").strong())).clicked() || enter) && ready;
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if go {
+            let paths = self.paths.clone();
+            self.job(format!("Cloning {}", source.name), move |p| {
+                let copy = instance::clone_instance(&paths, &source, &name, p)?;
+                Ok(format!("Created {} as a copy of {}", copy.name, source.name))
+            });
+        } else if !cancel {
+            self.clone = Some((id, name));
         }
     }
 
@@ -1714,6 +1754,7 @@ impl App {
         self.new_instance_window(ctx);
         self.import_window(ctx);
         self.server_pack_windows(ctx);
+        self.clone_window(ctx);
 
         if let Some(id) = self.confirm_delete.clone() {
             let name = self.instance(&id).map(|i| i.name.clone()).unwrap_or_default();

@@ -34,6 +34,7 @@ Windows and Linux builds for other people come from `.github/workflows/build.yml
   Spigot or Bukkit hold plugins (from Modrinth, Hangar and CurseForge);
   packs for Fabric, Quilt, Forge or NeoForge hold server-side mods. Both
   can be checked for updates.
+- "Clone" copies an instance under a new name.
 - Each instance can have its own memory, Java program and Java options.
 - Updates itself from this repository's releases: "Update launcher" appears
   in the side bar when a newer version exists.
