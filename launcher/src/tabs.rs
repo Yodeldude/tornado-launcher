@@ -409,7 +409,7 @@ impl App {
                 ui.label(dim("Results are filtered to fit this instance.").small());
             });
         }
-        if self.browse.site == Site::CurseForge && self.settings.curseforge_key.trim().is_empty() {
+        if self.browse.site == Site::CurseForge && self.cf_key().is_empty() {
             show_error(ui, "CurseForge needs an API key. Add one in Settings.");
         }
         if do_search || self.browse.results.is_idle() {
@@ -493,7 +493,7 @@ impl App {
             let seq = self.browse.seq;
             self.browse.files = Loadable::Loading;
             let (mc, loader) = self.browse_filter();
-            let key = self.settings.curseforge_key.clone();
+            let key = self.cf_key();
             let (site, id) = (hit.site, hit.id.clone());
             self.browse.selected = Some(hit);
             self.fetch(move || Msg::Files(seq, sites::files(site, &key, &id, mc.as_deref(), loader)));
@@ -523,7 +523,7 @@ impl App {
         self.browse.files = Loadable::Idle;
         let (site, kind, query) = (self.browse.site, self.browse.kind, self.browse.query.clone());
         let (mc, loader) = self.browse_filter();
-        let key = self.settings.curseforge_key.clone();
+        let key = self.cf_key();
         self.fetch(move || Msg::Search(seq, sites::search(site, &key, &query, kind, mc.as_deref(), loader)));
     }
 
@@ -546,7 +546,7 @@ impl App {
                 Ok(format!("Installed {} into {}", file.file_name, inst.name))
             });
         } else {
-            let key = self.settings.curseforge_key.clone();
+            let key = self.cf_key();
             let title = self.browse.selected.as_ref().map(|h| h.title.clone());
             self.job(format!("Installing {}", title.clone().unwrap_or_default()), move |p| {
                 let target = paths.cache().join(&file.file_name);
@@ -878,7 +878,7 @@ impl App {
         let (id, name, description) = (form.pack_id.clone(), form.name.clone(), form.description.clone());
         let selected: Vec<String> = form.choices.iter().filter(|c| c.selected).map(|c| c.name.clone()).collect();
         let paths = self.paths.clone();
-        let key = self.settings.curseforge_key.clone();
+        let key = self.cf_key();
         let tx = self.tx.clone();
         self.job(format!("Uploading {name}"), move |p| {
             let mut inst = inst;
@@ -909,7 +909,7 @@ impl App {
         };
         let form = &self.server.mod_upload;
         let (name, mc, loader) = (form.name.clone(), form.mc_version.clone(), form.loader);
-        let key = self.settings.curseforge_key.clone();
+        let key = self.cf_key();
         let tx = self.tx.clone();
         self.server.mod_upload.path = None;
         self.server.mod_upload.name.clear();
@@ -1048,7 +1048,7 @@ impl App {
                 ui.end_row();
                 ui.label("CurseForge API key");
                 changed |= ui
-                    .add(egui::TextEdit::singleline(&mut self.settings.curseforge_key).password(true).hint_text("from console.curseforge.com").desired_width(380.0))
+                    .add(egui::TextEdit::singleline(&mut self.settings.curseforge_key).password(true).hint_text(if crate::has_built_in_cf_key() { "empty: use the built-in key" } else { "from console.curseforge.com" }).desired_width(380.0))
                     .lost_focus();
                 ui.end_row();
             });
@@ -1487,7 +1487,7 @@ impl App {
                 let is_curseforge = tl_core::import::is_curseforge_pack(&path);
                 let paths = self.paths.clone();
                 if is_modrinth || is_curseforge {
-                    let key = self.settings.curseforge_key.clone();
+                    let key = self.cf_key();
                     self.job("Importing modpack", move |p| {
                         let inst = if is_modrinth { modrinth::install_mrpack(&paths, &path, None, p)? } else { curseforge::install_modpack(&paths, &key, &path, None, p)? };
                         Ok(format!("Installed modpack {}", inst.name))

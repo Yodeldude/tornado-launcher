@@ -22,6 +22,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release -p tornado-launcher
+        env:
+          # Optional repository secret; without it CurseForge needs a key
+          # typed into Settings.
+          TORNADO_CF_KEY: ${{ secrets.TORNADO_CF_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}

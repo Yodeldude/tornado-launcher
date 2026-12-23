@@ -33,6 +33,21 @@ pub const DEFAULT_SERVER: &str = "https://packs.yodelingtornado.com";
 /// Settings. It identifies the app and is not a secret.
 pub const DEFAULT_MS_CLIENT_ID: &str = "2e3c1bd3-abb2-4ccf-b77b-256182d0c601";
 
+/// CurseForge API key built in by `build.rs`, scrambled; empty when the
+/// build had none.
+const CF_KEY_SCRAMBLED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cf_key.bin"));
+/// Must match `MASK` in `build.rs`.
+const CF_MASK: &[u8] = b"tornado-launcher-curseforge";
+
+/// The built-in CurseForge key, used when Settings has none.
+fn built_in_cf_key() -> String {
+    CF_KEY_SCRAMBLED.iter().enumerate().map(|(i, b)| (b ^ CF_MASK[i % CF_MASK.len()] ^ (i as u8).wrapping_mul(31)) as char).collect()
+}
+
+pub fn has_built_in_cf_key() -> bool {
+    !CF_KEY_SCRAMBLED.is_empty()
+}
+
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(88, 166, 255);
 pub const GOOD: egui::Color32 = egui::Color32::from_rgb(96, 200, 120);
 pub const BAD: egui::Color32 = egui::Color32::from_rgb(240, 100, 100);
@@ -310,6 +325,9 @@ impl App {
             if std::env::var_os("TORNADO_IMPORT").is_some() {
                 app.open_import();
             }
+            if std::env::var("TORNADO_SITE").as_deref() == Ok("curseforge") {
+                app.browse.site = Site::CurseForge;
+            }
             if let Ok(q) = std::env::var("TORNADO_QUERY") {
                 app.browse.query = q;
             }
@@ -351,6 +369,12 @@ impl App {
             let result = f(&progress);
             Msg::Done { job: id, result, log: progress.snapshot().log }
         });
+    }
+
+    /// The CurseForge key to use: the one in Settings, else the built-in one.
+    pub fn cf_key(&self) -> String {
+        let own = self.settings.curseforge_key.trim();
+        if own.is_empty() { built_in_cf_key() } else { own.to_string() }
     }
 
     pub fn busy(&self) -> bool {
