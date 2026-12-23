@@ -154,6 +154,8 @@ pub struct Toast {
     pub text: String,
     pub error: bool,
     pub at: Instant,
+    /// Shows a "Restart now" button and stays until it is closed.
+    pub restart: bool,
 }
 
 /// GitHub repository the launcher updates itself from.
@@ -430,6 +432,11 @@ impl App {
             if let Ok(version) = std::env::var("TORNADO_PRETEND_VERSION") {
                 app.fetch(move || Msg::SelfUpdate(false, tl_core::selfupdate::check(REPO, &version)));
             }
+            // Shows the notice that follows a finished launcher update.
+            if std::env::var_os("TORNADO_UPDATED").is_some() {
+                app.self_update = Some(tl_core::selfupdate::Release { version: "9.9.9".into(), url: String::new(), size: 0, sha256: None, notes: String::new() });
+                app.handle(Msg::SelfUpdated);
+            }
             if let (Some(id), true) = (app.selected.clone(), std::env::var_os("TORNADO_CLONE").is_some()) {
                 app.clone = Some((id, "My copy".into()));
             }
@@ -466,7 +473,8 @@ impl App {
         self.job("Updating the launcher", move |p| {
             tl_core::selfupdate::install(&release, &exe, p)?;
             let _ = tx.send(Msg::SelfUpdated);
-            Ok(format!("Version {} is installed. Restart the launcher to use it.", release.version))
+            // The notice with the restart button is shown when that message arrives.
+            Ok(String::new())
         });
     }
 
@@ -481,7 +489,7 @@ impl App {
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
         let text = text.into();
         self.activity.push(if error { format!("Error: {text}") } else { text.clone() });
-        self.toasts.push(Toast { text, error, at: Instant::now() });
+        self.toasts.push(Toast { text, error, at: Instant::now(), restart: false });
     }
 
     /// Runs `f` on a background thread and delivers its message.
@@ -735,7 +743,13 @@ impl App {
                     }
                 }
             },
-            Msg::SelfUpdated => self.self_update_done = true,
+            Msg::SelfUpdated => {
+                self.self_update_done = true;
+                let version = self.self_update.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+                let text = format!("Version {version} is installed. Restart the launcher to use it.");
+                self.activity.push(text.clone());
+                self.toasts.push(Toast { text, error: false, at: Instant::now(), restart: true });
+            }
             Msg::PluginUpdates(pack, r) => {
                 if let Some(st) = self.plugin_updates.as_mut().filter(|s| s.instance == pack) {
                     st.state.set(r.map(|(list, known)| (list.into_iter().map(|u| { let on = u.same_or_more_stable(); (u, on) }).collect(), known)));
@@ -855,12 +869,15 @@ impl App {
     }
 
     fn toasts(&mut self, ctx: &egui::Context) {
-        self.toasts.retain(|t| t.at.elapsed() < Duration::from_secs(if t.error { 12 } else { 5 }));
+        self.toasts.retain(|t| t.restart || t.at.elapsed() < Duration::from_secs(if t.error { 12 } else { 5 }));
         if self.toasts.is_empty() {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(500));
         let mut dismiss = None;
+        let mut restart = false;
+        // Restarting would close a running game's log and stop a job.
+        let can_restart = self.game.is_none() && self.jobs.is_empty();
         egui::Area::new(egui::Id::new("toasts"))
             .anchor(egui::Align2::RIGHT_TOP, [-14.0, 14.0])
             .order(egui::Order::Foreground)
@@ -875,12 +892,21 @@ impl App {
                             }
                         });
                         ui.label(&t.text);
+                        if t.restart {
+                            let button = egui::Button::new(egui::RichText::new("Restart now").strong());
+                            if ui.add_enabled(can_restart, button).on_disabled_hover_text("Close Minecraft first").clicked() {
+                                restart = true;
+                            }
+                        }
                     });
                     ui.add_space(4.0);
                 }
             });
         if let Some(i) = dismiss {
             self.toasts.remove(i);
+        }
+        if restart {
+            self.restart();
         }
     }
 }
