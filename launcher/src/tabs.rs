@@ -677,13 +677,13 @@ impl App {
                 }
             });
         });
-        ui.label(dim("Sets of plugins for a Paper, Purpur or Spigot server. Plugins run on the server, not in the game.").small());
+        ui.label(dim("What a server loads: plugins for Paper, Purpur or Spigot, or server-side mods for Fabric, Quilt, Forge or NeoForge.").small());
         ui.separator();
         if self.server_packs.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("No server packs yet").size(18.0));
-                ui.label(dim("Create one with \"New server pack\". It can keep its plugins in the launcher, or work directly in a server folder you already have."));
+                ui.label(dim("Create one with \"New server pack\". It can keep its files in the launcher, or work directly in a server folder you already have."));
             });
             return;
         }
@@ -719,7 +719,7 @@ impl App {
                 if ui.button("Open folder").clicked() {
                     acts.push(PackAct::Open);
                 }
-                if ui.button("Find plugins").clicked() {
+                if ui.button(if pack.has_mods() { "Find server mods" } else { "Find plugins" }).clicked() {
                     acts.push(PackAct::Find);
                 }
                 if ui.button(RichText::new("Delete").color(BAD)).clicked() {
@@ -729,8 +729,9 @@ impl App {
             ui.add_space(6.0);
             let plugins = tl_core::serverpacks::list_plugins(&self.paths, pack);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(count(plugins.len(), "plugin", "plugins")).strong());
-                if ui.small_button("Add a plugin file…").clicked() {
+                let (one, many) = if pack.has_mods() { ("mod", "mods") } else { ("plugin", "plugins") };
+                ui.label(RichText::new(count(plugins.len(), one, many)).strong());
+                if ui.small_button(format!("Add a {one} file…")).clicked() {
                     acts.push(PackAct::Add);
                 }
                 if !plugins.is_empty() && ui.add_enabled(!busy, egui::Button::new("Check for updates").small()).clicked() {
@@ -739,7 +740,8 @@ impl App {
             });
             if let Some(st) = self.plugin_updates.as_mut().filter(|s| s.instance == pack.id) {
                 let enabled = plugins.iter().filter(|f| f.enabled).count();
-                let (apply, close) = updates_panel(ui, &mut st.state, enabled, !busy, "plugins", "Modrinth");
+                let (what, sites) = if pack.has_mods() { ("mods", "Modrinth or CurseForge") } else { ("plugins", "Modrinth") };
+                let (apply, close) = updates_panel(ui, &mut st.state, enabled, !busy, what, sites);
                 if apply {
                     acts.push(PackAct::Apply);
                 }
@@ -772,11 +774,11 @@ impl App {
             let result = match act {
                 PackAct::Open => {
                     let dir = pack.dir(&self.paths);
-                    std::fs::create_dir_all(pack.plugins_dir(&self.paths)).map_err(anyhow::Error::from).and_then(|_| Ok(open::that(&dir)?))
+                    std::fs::create_dir_all(pack.content_dir(&self.paths)).map_err(anyhow::Error::from).and_then(|_| Ok(open::that(&dir)?))
                 }
                 PackAct::Find => {
                     self.browse.plugin_target = Some(pack.id.clone());
-                    self.browse.kind = Kind::Plugin;
+                    self.browse.kind = if pack.has_mods() { Kind::ServerMod } else { Kind::Plugin };
                     self.browse.results = Loadable::Idle;
                     self.tab = Tab::Browse;
                     Ok(())
@@ -786,24 +788,31 @@ impl App {
                     Ok(())
                 }
                 PackAct::Add => {
-                    self.pick_file(PickFor::LocalPlugin(pack.id.clone()), "Choose a plugin file", Some(("Plugins", &["jar"])));
+                    self.pick_file(PickFor::LocalPlugin(pack.id.clone()), "Choose a jar file", Some(("Jar files", &["jar"])));
                     Ok(())
                 }
                 PackAct::Toggle(file, on) => tl_core::serverpacks::set_plugin_enabled(&self.paths, &pack, &file, on),
                 PackAct::Remove(file) => tl_core::serverpacks::remove_plugin(&self.paths, &pack, &file),
                 PackAct::Check => {
                     self.plugin_updates = Some(ModUpdateState { instance: pack.id.clone(), state: Loadable::Loading });
-                    let (dir, mc, id) = (pack.plugins_dir(&self.paths), pack.mc_version.clone(), pack.id.clone());
-                    self.fetch(move || Msg::PluginUpdates(id, tl_core::updates::check_plugins(&dir, &mc, &tl_core::Progress::new())));
+                    let (dir, mc, id) = (pack.content_dir(&self.paths), pack.mc_version.clone(), pack.id.clone());
+                    let (loader, key) = (pack.loader(), self.cf_key());
+                    self.fetch(move || {
+                        let p = tl_core::Progress::new();
+                        Msg::PluginUpdates(id, match loader {
+                            Some(loader) => tl_core::updates::check(&dir, &mc, loader, &key, &p),
+                            None => tl_core::updates::check_plugins(&dir, &mc, &p),
+                        })
+                    });
                     Ok(())
                 }
                 PackAct::Apply => {
                     if let Some(ModUpdateState { state: Loadable::Ready((list, _)), .. }) = self.plugin_updates.take() {
                         let chosen: Vec<_> = list.into_iter().filter(|(_, on)| *on).map(|(u, _)| u).collect();
                         let (paths, pack) = (self.paths.clone(), pack.clone());
-                        self.job(format!("Updating plugins of {}", pack.name), move |p| {
-                            let n = tl_core::updates::apply(&paths, &pack.plugins_dir(&paths), &chosen, p)?;
-                            Ok(format!("Updated {} in {}", count(n, "plugin", "plugins"), pack.name))
+                        self.job(format!("Updating {}", pack.name), move |p| {
+                            let n = tl_core::updates::apply(&paths, &pack.content_dir(&paths), &chosen, p)?;
+                            Ok(format!("Updated {} in {}", if pack.has_mods() { count(n, "mod", "mods") } else { count(n, "plugin", "plugins") }, pack.name))
                         });
                     }
                     Ok(())
@@ -854,14 +863,15 @@ impl App {
                     ui.end_row();
                     ui.label("Server folder");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.new_pack.folder).hint_text("empty: keep the plugins in the launcher").desired_width(230.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_pack.folder).hint_text("empty: keep the files in the launcher").desired_width(230.0));
                         if ui.button("Browse…").clicked() {
                             browse = true;
                         }
                     });
                     ui.end_row();
                 });
-                ui.label(dim("Choose your server's folder to put plugins straight into its \"plugins\" folder.").small());
+                ui.label(dim("Paper, Purpur, Folia, Spigot and Bukkit packs hold plugins. Fabric, Quilt, Forge and NeoForge packs hold server-side mods.").small());
+                ui.label(dim("Choose your server's folder to put the files straight into its \"plugins\" or \"mods\" folder.").small());
                 ui.add_space(6.0);
                 let ready = !self.new_pack.name.trim().is_empty() && !self.new_pack.mc.trim().is_empty();
                 if ui.add_enabled(ready, egui::Button::new(RichText::new("Create").strong())).clicked() {
@@ -897,9 +907,9 @@ impl App {
             egui::Window::new("Delete server pack?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.label(format!("Delete \"{}\"?", pack.name));
                 if pack.is_external() {
-                    ui.label(format!("Your server folder {} and its plugins are not touched.", pack.dir(&self.paths).display()));
+                    ui.label(format!("Your server folder {} and its files are not touched.", pack.dir(&self.paths).display()));
                 } else {
-                    ui.label(RichText::new("Its plugins and their settings are deleted for good.").color(BAD));
+                    ui.label(RichText::new("Its files and their settings are deleted for good.").color(BAD));
                 }
                 ui.horizontal(|ui| {
                     delete = ui.button(RichText::new("Delete").color(BAD)).clicked();
@@ -930,7 +940,7 @@ impl App {
                     do_search |= ui.selectable_value(&mut self.browse.site, s, s.label()).changed();
                 }
             });
-            for kind in [Kind::Mod, Kind::Modpack, Kind::ResourcePack, Kind::Shader, Kind::World, Kind::Plugin] {
+            for kind in [Kind::Mod, Kind::Modpack, Kind::ResourcePack, Kind::Shader, Kind::World, Kind::Plugin, Kind::ServerMod] {
                 do_search |= ui.selectable_value(&mut self.browse.kind, kind, kind.label()).changed();
             }
             let resp = ui.add(egui::TextEdit::singleline(&mut self.browse.query).hint_text("Search…").desired_width(200.0));
@@ -941,12 +951,20 @@ impl App {
                 do_search = true;
             }
         });
-        if self.browse.kind == Kind::Plugin {
+        if self.browse.kind.for_server() {
+            // Plugins go into plugin servers, mods into mod-loader servers.
+            let want_mods = self.browse.kind == Kind::ServerMod;
+            if self.browse.plugin_target.as_ref().and_then(|id| self.server_pack(id)).is_some_and(|p| p.has_mods() != want_mods) {
+                self.browse.plugin_target = None;
+            }
             ui.horizontal(|ui| {
                 ui.label("Install into");
                 let current = self.browse.plugin_target.as_ref().and_then(|id| self.server_pack(id)).map(|p| p.name.clone());
                 egui::ComboBox::from_id_salt("browse_plugin_target").selected_text(current.unwrap_or_else(|| "Choose a server pack".into())).width(240.0).show_ui(ui, |ui| {
                     for pack in self.server_packs.clone() {
+                        if pack.has_mods() != want_mods {
+                            continue;
+                        }
                         let label = format!("{} ({})", pack.name, pack.describe());
                         if ui.selectable_label(self.browse.plugin_target.as_deref() == Some(pack.id.as_str()), label).clicked() {
                             self.browse.plugin_target = Some(pack.id.clone());
@@ -954,10 +972,13 @@ impl App {
                         }
                     }
                 });
-                if self.server_packs.is_empty() {
-                    if ui.link("Create a server pack first").clicked() {
+                if !self.server_packs.iter().any(|p| p.has_mods() == want_mods) {
+                    let text = if want_mods { "Create a Fabric, Quilt, Forge or NeoForge server pack first" } else { "Create a Paper, Purpur or Spigot server pack first" };
+                    if ui.link(text).clicked() {
                         self.tab = Tab::ServerPacks;
                     }
+                } else if want_mods {
+                    ui.label(dim("Only mods that do something on a server are shown (Modrinth).").small());
                 } else {
                     ui.label(dim("Plugins run on a server, not in the game.").small());
                 }
@@ -1033,11 +1054,11 @@ impl App {
                 Loadable::Ready(files) => {
                     let need_target = match self.browse.kind {
                         Kind::Modpack => false,
-                        Kind::Plugin => self.browse.plugin_target.is_none(),
+                        Kind::Plugin | Kind::ServerMod => self.browse.plugin_target.is_none(),
                         _ => self.browse.target.is_none(),
                     };
                     if need_target {
-                        show_error(ui, if self.browse.kind == Kind::Plugin { "Choose a server pack to install into first." } else { "Choose an instance to install into first." });
+                        show_error(ui, if self.browse.kind.for_server() { "Choose a server pack to install into first." } else { "Choose an instance to install into first." });
                     }
                     egui::ScrollArea::vertical().id_salt("filelist").auto_shrink([false, false]).show(ui, |ui| {
                         for f in files.iter().take(60) {
@@ -1087,9 +1108,9 @@ impl App {
     /// Minecraft version and loader to filter by: the target instance's,
     /// for mods; nothing for modpacks.
     fn browse_filter(&self) -> (Option<String>, Option<Loader>) {
-        if self.browse.kind == Kind::Plugin {
+        if self.browse.kind.for_server() {
             let pack = self.browse.plugin_target.as_ref().and_then(|id| self.server_pack(id));
-            return (pack.map(|p| p.mc_version.clone()), None);
+            return (pack.map(|p| p.mc_version.clone()), pack.and_then(|p| p.loader()));
         }
         let target = self.browse.target.as_ref().and_then(|id| self.instance(id));
         match (self.browse.kind, target) {
@@ -1121,14 +1142,14 @@ impl App {
             return;
         }
         let kind = self.browse.kind;
-        if kind == Kind::Plugin {
+        if kind.for_server() {
             let Some(pack) = self.browse.plugin_target.as_ref().and_then(|id| self.server_pack(id)).cloned() else { return };
             if !file.file_name.ends_with(".jar") {
-                self.toast("That file is not a plugin jar", true);
+                self.toast("That file is not a jar", true);
                 return;
             }
             self.job(format!("Installing {}", file.file_name), move |p| {
-                let target = pack.plugins_dir(&paths).join(&file.file_name);
+                let target = pack.content_dir(&paths).join(&file.file_name);
                 if target.exists() {
                     std::fs::remove_file(&target)?;
                 }

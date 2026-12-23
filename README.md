@@ -29,10 +29,11 @@ Windows and Linux builds for other people come from `.github/workflows/build.yml
   from a release to a beta or alpha start unticked.
 - Installs resource packs, shader packs and worlds (worlds from CurseForge),
   backs a world up to a zip, and adds a world from a zip.
-- Server packs: sets of plugins for a Paper, Purpur or Spigot server, kept
-  in the launcher or placed straight into an existing server folder.
-  Plugins come from Modrinth, Hangar and CurseForge; plugins that Modrinth
-  recognises can be checked for updates.
+- Server packs: what a server loads, kept in the launcher or placed
+  straight into an existing server folder. Packs for Paper, Purpur, Folia,
+  Spigot or Bukkit hold plugins (from Modrinth, Hangar and CurseForge);
+  packs for Fabric, Quilt, Forge or NeoForge hold server-side mods. Both
+  can be checked for updates.
 - Each instance can have its own memory, Java program and Java options.
 - Updates itself from this repository's releases: "Update launcher" appears
   in the side bar when a newer version exists.

@@ -415,6 +415,7 @@ impl App {
                 Ok("resourcepacks") => Kind::ResourcePack,
                 Ok("worlds") => Kind::World,
                 Ok("plugins") => Kind::Plugin,
+                Ok("servermods") => Kind::ServerMod,
                 _ => app.browse.kind,
             };
             app.reload_server_packs();

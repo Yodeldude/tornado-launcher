@@ -25,14 +25,19 @@ pub fn search(query: &str, kind: Kind, mc: Option<&str>, loader: Option<Loader>)
         Kind::ResourcePack => "resourcepack",
         Kind::Shader => "shader",
         Kind::Plugin => "plugin",
+        Kind::ServerMod => "mod",
         Kind::World => bail!("Modrinth has no worlds. Choose CurseForge to find worlds."),
     };
     let mut facets = vec![json!([format!("project_type:{project_type}")])];
     if let Some(mc) = mc.filter(|m| !m.is_empty()) {
         facets.push(json!([format!("versions:{mc}")]));
     }
-    if let Some(l) = loader.filter(|l| *l != Loader::Vanilla && kind == Kind::Mod) {
+    if let Some(l) = loader.filter(|l| *l != Loader::Vanilla && matches!(kind, Kind::Mod | Kind::ServerMod)) {
         facets.push(json!([format!("categories:{}", l.slug())]));
+    }
+    if kind == Kind::ServerMod {
+        // Leaves out mods that only do something in the game client.
+        facets.push(json!(["server_side:required", "server_side:optional"]));
     }
     let resp = net::client()
         .get(format!("{API}/search"))

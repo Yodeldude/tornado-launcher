@@ -1,6 +1,9 @@
-//! Server packs: sets of plugins for a Paper, Purpur or Spigot server.
+//! Server packs: what a Minecraft server loads besides the game. A pack
+//! for a plugin server (Paper, Purpur, Spigot…) holds plugins; a pack for
+//! a mod-loader server (Fabric, Quilt, Forge, NeoForge) holds server-side
+//! mods.
 //!
-//! A pack keeps its plugins in a folder of the launcher, or works directly
+//! A pack keeps its files in a folder of the launcher, or works directly
 //! in an existing server folder the user points it at.
 
 use std::{
@@ -10,18 +13,19 @@ use std::{
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use tl_common::{slugify, valid_filename};
+use tl_common::{slugify, valid_filename, Loader};
 
 use crate::{now, Paths};
 
-pub const PLATFORMS: [&str; 5] = ["Paper", "Purpur", "Folia", "Spigot", "Bukkit"];
+/// Server types. The first five load plugins, the rest load mods.
+pub const PLATFORMS: [&str; 9] = ["Paper", "Purpur", "Folia", "Spigot", "Bukkit", "Fabric", "Quilt", "Forge", "NeoForge"];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ServerPack {
     pub id: String,
     pub name: String,
     pub mc_version: String,
-    /// One of `PLATFORMS`; shown to the user, plugins fit all of them.
+    /// One of `PLATFORMS`.
     pub platform: String,
     /// An existing server folder to work in; empty means the pack's own
     /// folder inside the launcher's data.
@@ -49,8 +53,25 @@ impl ServerPack {
         }
     }
 
-    pub fn plugins_dir(&self, paths: &Paths) -> PathBuf {
-        self.dir(paths).join("plugins")
+    /// The mod loader of a mod server; None for a plugin server.
+    pub fn loader(&self) -> Option<Loader> {
+        match self.platform.as_str() {
+            "Fabric" => Some(Loader::Fabric),
+            "Quilt" => Some(Loader::Quilt),
+            "Forge" => Some(Loader::Forge),
+            "NeoForge" => Some(Loader::NeoForge),
+            _ => None,
+        }
+    }
+
+    /// True when the pack holds mods, false when it holds plugins.
+    pub fn has_mods(&self) -> bool {
+        self.loader().is_some()
+    }
+
+    /// Where the pack's jars go: `mods` or `plugins` in the server folder.
+    pub fn content_dir(&self, paths: &Paths) -> PathBuf {
+        self.dir(paths).join(if self.has_mods() { "mods" } else { "plugins" })
     }
 
     pub fn is_external(&self) -> bool {
@@ -113,7 +134,7 @@ pub fn create(paths: &Paths, name: &str, mc_version: &str, platform: &str, folde
     }
     let pack = ServerPack { id, name: name.to_string(), mc_version: mc_version.trim().to_string(), platform: platform.to_string(), folder: folder.to_string(), created: now() };
     pack.save(paths)?;
-    fs::create_dir_all(pack.plugins_dir(paths))?;
+    fs::create_dir_all(pack.content_dir(paths))?;
     Ok(pack)
 }
 
@@ -132,10 +153,10 @@ pub struct PluginFile {
     pub size: u64,
 }
 
-/// Plugin jars of a pack. Disabled plugins end in `.disabled`.
+/// Plugin or mod jars of a pack. Disabled ones end in `.disabled`.
 pub fn list_plugins(paths: &Paths, pack: &ServerPack) -> Vec<PluginFile> {
     let mut out = vec![];
-    if let Ok(rd) = fs::read_dir(pack.plugins_dir(paths)) {
+    if let Ok(rd) = fs::read_dir(pack.content_dir(paths)) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let enabled = name.ends_with(".jar");
@@ -153,7 +174,7 @@ pub fn set_plugin_enabled(paths: &Paths, pack: &ServerPack, file_name: &str, ena
     if !valid_filename(file_name) {
         bail!("bad plugin file name");
     }
-    let dir = pack.plugins_dir(paths);
+    let dir = pack.content_dir(paths);
     let new_name = match (enabled, file_name.strip_suffix(".disabled")) {
         (true, Some(base)) => base.to_string(),
         (false, None) => format!("{file_name}.disabled"),
@@ -167,14 +188,14 @@ pub fn remove_plugin(paths: &Paths, pack: &ServerPack, file_name: &str) -> Resul
     if !valid_filename(file_name) || !(file_name.ends_with(".jar") || file_name.ends_with(".jar.disabled")) {
         bail!("bad plugin file name");
     }
-    fs::remove_file(pack.plugins_dir(paths).join(file_name))?;
+    fs::remove_file(pack.content_dir(paths).join(file_name))?;
     Ok(())
 }
 
 /// Copies a plugin jar from anywhere on disk into the pack.
 pub fn add_local_plugin(paths: &Paths, pack: &ServerPack, source: &Path) -> Result<String> {
-    let name = source.file_name().and_then(|n| n.to_str()).filter(|n| valid_filename(n) && n.ends_with(".jar")).context("that file is not a plugin jar")?.to_string();
-    let dir = pack.plugins_dir(paths);
+    let name = source.file_name().and_then(|n| n.to_str()).filter(|n| valid_filename(n) && n.ends_with(".jar")).context("that file is not a jar")?.to_string();
+    let dir = pack.content_dir(paths);
     fs::create_dir_all(&dir)?;
     fs::copy(source, dir.join(&name))?;
     Ok(name)
@@ -213,6 +234,20 @@ mod tests {
         assert!(external.join("server.properties").is_file());
         delete(&paths, &own).unwrap();
         assert!(list(&paths).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mod_servers_use_the_mods_folder() {
+        let dir = std::env::temp_dir().join(format!("tl-serverpack-mods-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let paths = Paths::new(dir.clone());
+        let fabric = create(&paths, "Modded", "1.21.1", "Fabric", "").unwrap();
+        let paper = create(&paths, "Plain", "1.21.1", "Paper", "").unwrap();
+        assert_eq!(fabric.loader(), Some(Loader::Fabric));
+        assert!(fabric.content_dir(&paths).ends_with("mods") && fabric.content_dir(&paths).is_dir());
+        assert_eq!(paper.loader(), None);
+        assert!(paper.content_dir(&paths).ends_with("plugins"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

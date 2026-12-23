@@ -277,7 +277,7 @@ fn main() -> Result<()> {
             use tl_core::{serverpacks, sites::{self, Kind, Site}};
             let key = std::env::var("TL_CF_KEY").unwrap_or_default();
             let pack = serverpacks::create(&paths, "Smoke server", "1.21.1", "Paper", "")?;
-            let dir = pack.plugins_dir(&paths);
+            let dir = pack.content_dir(&paths);
             for (site, q) in [(Site::Modrinth, "luckperms"), (Site::Hangar, "viaversion"), (Site::CurseForge, "worldedit")] {
                 let hits = sites::search(site, &key, q, Kind::Plugin, Some("1.21.1"), None)?;
                 let files = sites::files(site, &key, &hits[0].id, Kind::Plugin, Some("1.21.1"), None)?;
@@ -295,6 +295,26 @@ fn main() -> Result<()> {
             let n = tl_core::updates::apply(&paths, &dir, &updates, &p)?;
             println!("applied {n}: {:?}", serverpacks::list_plugins(&paths, &pack).iter().map(|f| f.file_name.clone()).collect::<Vec<_>>());
             println!("hangar mods: {:?}", sites::search(Site::Hangar, &key, "x", Kind::Mod, None, None).err().map(|e| e.to_string()));
+            serverpacks::delete(&paths, &pack)?;
+        }
+        Some("servermods") => {
+            use tl_core::{serverpacks, sites::{self, Kind, Site}};
+            let key = std::env::var("TL_CF_KEY").unwrap_or_default();
+            let pack = serverpacks::create(&paths, "Smoke mod server", "1.21.1", "Fabric", "")?;
+            let dir = pack.content_dir(&paths);
+            println!("folder: {}", dir.strip_prefix(&paths.root)?.display());
+            let titles = |kind, q: &str| -> Result<Vec<String>> { Ok(sites::search(Site::Modrinth, &key, q, kind, Some("1.21.1"), pack.loader())?.into_iter().take(4).map(|h| h.title).collect()) };
+            println!("server mods 'sodium': {:?}", titles(Kind::ServerMod, "sodium")?);
+            println!("client mods 'sodium': {:?}", titles(Kind::Mod, "sodium")?);
+            for (site, q) in [(Site::Modrinth, "lithium"), (Site::CurseForge, "ferritecore")] {
+                let hits = sites::search(site, &key, q, Kind::ServerMod, Some("1.21.1"), pack.loader())?;
+                let files = sites::files(site, &key, &hits[0].id, Kind::ServerMod, Some("1.21.1"), pack.loader())?;
+                let f = files.iter().rev().find(|f| f.url.is_some()).ok_or_else(|| anyhow!("no file"))?;
+                tl_core::net::download(&tl_core::net::Download { url: f.url.clone().unwrap(), path: dir.join(&f.file_name), sha1: f.sha1.clone(), size: (f.size > 0).then_some(f.size) }, &p)?;
+                println!("{:<10} first {:?}; installed {}", site.label(), hits[0].title, f.file_name);
+            }
+            let (updates, known) = tl_core::updates::check(&dir, &pack.mc_version, pack.loader().unwrap(), &key, &p)?;
+            println!("{known} recognised, {} updates: {:?}", updates.len(), updates.iter().map(|u| format!("{} -> {}", u.old_file, u.new_file)).collect::<Vec<_>>());
             serverpacks::delete(&paths, &pack)?;
         }
         Some("discover") => {

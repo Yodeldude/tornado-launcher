@@ -66,7 +66,7 @@ fn post(key: &str, path: &str, body: Value) -> Result<Value> {
 
 pub fn search(key: &str, query: &str, kind: Kind, mc: Option<&str>, loader: Option<Loader>) -> Result<Vec<Hit>> {
     let class = match kind {
-        Kind::Mod => CLASS_MODS,
+        Kind::Mod | Kind::ServerMod => CLASS_MODS,
         Kind::Modpack => CLASS_MODPACKS,
         Kind::ResourcePack => CLASS_RESOURCE_PACKS,
         Kind::Shader => CLASS_SHADERS,
@@ -84,7 +84,7 @@ pub fn search(key: &str, query: &str, kind: Kind, mc: Option<&str>, loader: Opti
     if let Some(mc) = mc.filter(|m| !m.is_empty()) {
         q.push(("gameVersion", mc.to_string()));
     }
-    if let Some(t) = loader.and_then(loader_type).filter(|_| kind == Kind::Mod) {
+    if let Some(t) = loader.and_then(loader_type).filter(|_| matches!(kind, Kind::Mod | Kind::ServerMod)) {
         q.push(("modLoaderType", t.to_string()));
     }
     let body = get(key, "/mods/search", &q)?;

@@ -34,6 +34,16 @@ pub enum Kind {
     World,
     /// Server plugins (Paper, Spigot and relatives).
     Plugin,
+    /// Mods that run on a mod-loader server.
+    ServerMod,
+}
+
+impl Kind {
+    /// True for the kinds that are installed into a server pack.
+    pub fn for_server(self) -> bool {
+        matches!(self, Kind::Plugin | Kind::ServerMod)
+    }
+
 }
 
 impl Kind {
@@ -45,6 +55,7 @@ impl Kind {
             Kind::Shader => "Shaders",
             Kind::World => "Worlds",
             Kind::Plugin => "Plugins",
+            Kind::ServerMod => "Server mods",
         }
     }
 
@@ -58,6 +69,7 @@ impl Kind {
             Kind::Shader => Some("shaderpacks"),
             Kind::World => Some("saves"),
             Kind::Plugin => Some("plugins"),
+            Kind::ServerMod => Some("mods"),
         }
     }
 }
