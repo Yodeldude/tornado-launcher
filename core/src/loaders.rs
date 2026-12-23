@@ -86,6 +86,19 @@ pub fn loader_versions(loader: Loader, mc: &str) -> Result<Vec<String>> {
     }
 }
 
+/// Other launchers store a Forge version as `47.2.0`; Forge's own name for
+/// it is `1.20.1-47.2.0`, and some old ones carry a third part. Returns the
+/// name Forge uses.
+pub fn resolve_forge(mc: &str, version: &str) -> String {
+    let list = loader_versions(Loader::Forge, mc).unwrap_or_default();
+    for candidate in [version.to_string(), format!("{mc}-{version}")] {
+        if let Some(hit) = list.iter().find(|x| **x == candidate || x.starts_with(&format!("{candidate}-"))) {
+            return hit.clone();
+        }
+    }
+    if version.starts_with(mc) { version.to_string() } else { format!("{mc}-{version}") }
+}
+
 /// Installs a loader and returns the version id to launch.
 pub fn install_loader(paths: &Paths, loader: Loader, mc: &str, loader_version: &str, p: &Progress) -> Result<String> {
     match loader {

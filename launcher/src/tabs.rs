@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Context, Result};
+use anyhow::Result;
 use eframe::egui::{self, RichText};
 use tl_core::{
     auth,
@@ -71,8 +71,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.heading("Instances");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Import modpack file…").clicked() {
-                    self.pick_file(PickFor::PackFile, "Choose a modpack file", Some(("Modpacks", &["mrpack", "zip"])));
+                if ui.button("Import…").on_hover_text("Bring in a modpack file or an instance from another launcher").clicked() {
+                    self.open_import();
                 }
                 if ui.button(RichText::new("New instance").strong()).clicked() {
                     self.open_new_instance();
@@ -1077,6 +1077,7 @@ impl App {
 
     pub fn windows(&mut self, ctx: &egui::Context) {
         self.new_instance_window(ctx);
+        self.import_window(ctx);
 
         if let Some(id) = self.confirm_delete.clone() {
             let name = self.instance(&id).map(|i| i.name.clone()).unwrap_or_default();
@@ -1172,6 +1173,174 @@ impl App {
             if let Some(login) = self.login.take() {
                 login.progress.cancel();
             }
+        }
+    }
+
+    pub fn open_import(&mut self) {
+        self.import.open = true;
+        self.import.found = Loadable::Loading;
+        self.fetch(|| Msg::Discovered(tl_core::import::discover()));
+    }
+
+    /// Called once an instance of another launcher has been read. Imports
+    /// it straight away when everything about it is known, otherwise asks.
+    pub fn import_detected(&mut self, d: tl_core::import::Detected, temp: Option<PathBuf>) {
+        if d.guessed || d.mc_version.trim().is_empty() {
+            if let Some((_, Some(old))) = self.import.confirm.take() {
+                let _ = std::fs::remove_dir_all(old);
+            }
+            self.import.confirm = Some((d, temp));
+        } else {
+            self.start_import(d, temp);
+        }
+    }
+
+    fn start_import(&mut self, d: tl_core::import::Detected, temp: Option<PathBuf>) {
+        let paths = self.paths.clone();
+        self.job(format!("Importing {}", d.name), move |p| {
+            let result = tl_core::import::import_dir(&paths, &d, p);
+            if let Some(temp) = temp {
+                let _ = std::fs::remove_dir_all(temp);
+            }
+            Ok(format!("Imported {}", result?.name))
+        });
+    }
+
+    fn import_window(&mut self, ctx: &egui::Context) {
+        if let Some((mut d, temp)) = self.import.confirm.take() {
+            let (mut go, mut cancel) = (false, false);
+            egui::Window::new("Check before importing").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label("This instance does not say which Minecraft version and mod loader it uses. These are guessed from its mods; correct them if needed.");
+                ui.add_space(6.0);
+                egui::Grid::new("import_confirm").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(300.0));
+                    ui.end_row();
+                    ui.label("Minecraft");
+                    ui.add(egui::TextEdit::singleline(&mut d.mc_version).hint_text("for example 1.21.1").desired_width(300.0));
+                    ui.end_row();
+                    ui.label("Mod loader");
+                    egui::ComboBox::from_id_salt("import_loader").selected_text(d.loader.label()).width(300.0).show_ui(ui, |ui| {
+                        for l in [Loader::Vanilla, Loader::Fabric, Loader::Quilt, Loader::Forge, Loader::NeoForge] {
+                            if ui.selectable_value(&mut d.loader, l, l.label()).changed() {
+                                d.loader_version.clear();
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    if d.loader != Loader::Vanilla {
+                        ui.label("Loader version");
+                        ui.add(egui::TextEdit::singleline(&mut d.loader_version).hint_text("empty: use the newest").desired_width(300.0));
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let ready = !d.mc_version.trim().is_empty() && !d.name.trim().is_empty();
+                    if ui.add_enabled(ready && !self.busy(), egui::Button::new(RichText::new("Import").strong())).clicked() {
+                        go = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if go {
+                self.import.open = false;
+                self.start_import(d, temp);
+            } else if cancel {
+                if let Some(temp) = temp {
+                    let _ = std::fs::remove_dir_all(temp);
+                }
+            } else {
+                self.import.confirm = Some((d, temp));
+            }
+            return;
+        }
+        if !self.import.open {
+            return;
+        }
+        let mut open = true;
+        let mut chosen: Option<tl_core::import::Detected> = None;
+        let (mut pick_folder, mut pick_file, mut rescan) = (false, false, false);
+        let busy = self.busy();
+        egui::Window::new("Import").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.horizontal(|ui| {
+                if ui.button("Choose a file…").on_hover_text("A Modrinth .mrpack, a CurseForge zip, or an exported instance zip").clicked() {
+                    pick_file = true;
+                }
+                if ui.button("Choose a folder…").on_hover_text("An instance folder of any launcher, or a .minecraft folder").clicked() {
+                    pick_folder = true;
+                }
+            });
+            ui.label(RichText::new("Works with Prism, MultiMC, the CurseForge app, the Modrinth app, ATLauncher, FTB, GDLauncher, Technic and the official launcher. The original is copied, not changed.").color(DIM).small());
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Found on this computer").strong());
+                ui.add(egui::TextEdit::singleline(&mut self.import.filter).hint_text("Filter").desired_width(160.0));
+                if ui.small_button("Scan again").clicked() {
+                    rescan = true;
+                }
+            });
+            match &self.import.found {
+                Loadable::Ready(list) if list.is_empty() => {
+                    ui.label(RichText::new("No instances of other launchers found. Use the buttons above.").color(DIM));
+                }
+                Loadable::Ready(list) => {
+                    let filter = self.import.filter.trim().to_lowercase();
+                    egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
+                        let mut last = "";
+                        for d in list {
+                            if !filter.is_empty() && !d.name.to_lowercase().contains(&filter) && !d.launcher.to_lowercase().contains(&filter) {
+                                continue;
+                            }
+                            if d.launcher != last {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(&d.launcher).color(ACCENT).small());
+                                last = &d.launcher;
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(!busy, egui::Button::new("Import")).clicked() {
+                                    chosen = Some(d.clone());
+                                }
+                                ui.label(&d.name);
+                                let about = if d.mc_version.is_empty() {
+                                    "version unknown".to_string()
+                                } else if d.loader == Loader::Vanilla {
+                                    format!("Minecraft {}", d.mc_version)
+                                } else {
+                                    format!("Minecraft {} · {} {}", d.mc_version, d.loader.label(), d.loader_version)
+                                };
+                                ui.label(RichText::new(about).color(DIM).small());
+                            });
+                        }
+                    });
+                }
+                Loadable::Failed(e) => show_error(ui, e),
+                _ => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Looking for other launchers…");
+                    });
+                }
+            }
+        });
+        if pick_file {
+            self.pick_file(PickFor::PackFile, "Choose a modpack or exported instance", Some(("Modpacks and instances", &["mrpack", "zip"])));
+        }
+        if pick_folder {
+            self.pick_folder(PickFor::ImportFolder, "Choose an instance folder");
+        }
+        if rescan {
+            self.open_import();
+        }
+        if let Some(d) = chosen {
+            self.import.open = false;
+            self.import_detected(d, None);
+        } else if !open {
+            self.import.open = false;
         }
     }
 
@@ -1307,20 +1476,33 @@ impl App {
                 self.settings.java_path = path.display().to_string();
                 self.save_settings();
             }
-            PickFor::PackFile => {
-                let paths = self.paths.clone();
-                let key = self.settings.curseforge_key.clone();
-                self.job("Importing modpack", move |p| {
-                    let is_modrinth = mojang::read_zip_entry(&path, "modrinth.index.json").context("that file is not a modpack")?.is_some();
-                    let inst = if is_modrinth {
-                        modrinth::install_mrpack(&paths, &path, None, p)?
-                    } else if mojang::read_zip_entry(&path, "manifest.json")?.is_some() {
-                        curseforge::install_modpack(&paths, &key, &path, None, p)?
-                    } else {
-                        bail!("that file is not a Modrinth or CurseForge modpack");
-                    };
-                    Ok(format!("Installed modpack {}", inst.name))
+            PickFor::ImportFolder => {
+                self.fetch(move || {
+                    Msg::ImportDetected(tl_core::import::detect_dir(&path).map(|d| (d, None)).ok_or_else(|| anyhow::anyhow!("no Minecraft instance found in {}", path.display())))
                 });
+            }
+            PickFor::PackFile => {
+                self.import.open = false;
+                let is_modrinth = matches!(mojang::read_zip_entry(&path, "modrinth.index.json"), Ok(Some(_)));
+                let is_curseforge = tl_core::import::is_curseforge_pack(&path);
+                let paths = self.paths.clone();
+                if is_modrinth || is_curseforge {
+                    let key = self.settings.curseforge_key.clone();
+                    self.job("Importing modpack", move |p| {
+                        let inst = if is_modrinth { modrinth::install_mrpack(&paths, &path, None, p)? } else { curseforge::install_modpack(&paths, &key, &path, None, p)? };
+                        Ok(format!("Installed modpack {}", inst.name))
+                    });
+                } else {
+                    // An instance exported by another launcher.
+                    let ctx = self.ctx.clone();
+                    let tx = self.tx.clone();
+                    self.job("Reading the archive", move |p| {
+                        let (found, temp) = tl_core::import::open_archive(&paths, &path, p)?;
+                        let _ = tx.send(Msg::ImportDetected(Ok((found, Some(temp)))));
+                        ctx.request_repaint();
+                        Ok(String::new())
+                    });
+                }
             }
         }
     }

@@ -24,6 +24,13 @@ Windows and Linux builds for other people come from `.github/workflows/build.yml
 - Searches and installs mods and modpacks from Modrinth and CurseForge
   (CurseForge needs an API key in Settings).
 - Installs, updates and uploads custom modpacks on the pack server.
+- Imports instances from other launchers (Instances, "Import…"): Prism,
+  MultiMC, the CurseForge app, the Modrinth app, ATLauncher, FTB, GDLauncher,
+  Technic and the official launcher. It lists the ones found on the
+  computer, and also takes a folder, a Modrinth `.mrpack`, a CurseForge zip
+  or an exported instance zip. The original is copied, not changed. A folder
+  that does not say which version it uses is guessed from its mods and shown
+  for confirmation.
 - Accounts: offline names, and Microsoft login once an Azure application id
   is set in Settings.
 

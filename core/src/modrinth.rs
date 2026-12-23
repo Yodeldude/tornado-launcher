@@ -162,7 +162,7 @@ pub fn install_mrpack(paths: &Paths, mrpack: &Path, name: Option<&str>, p: &Prog
     } else if let Some(v) = deps["neoforge"].as_str() {
         (Loader::NeoForge, v.to_string())
     } else if let Some(v) = deps["forge"].as_str() {
-        (Loader::Forge, format!("{mc}-{v}"))
+        (Loader::Forge, crate::loaders::resolve_forge(mc, v))
     } else {
         (Loader::Vanilla, String::new())
     };

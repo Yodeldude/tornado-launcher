@@ -79,6 +79,7 @@ pub enum PickFor {
     LocalMod(String),
     ServerMod,
     PackFile,
+    ImportFolder,
     Java,
 }
 
@@ -97,6 +98,10 @@ pub enum Msg {
     LoginDone(Result<Account>),
     Update(String, Option<u32>),
     Picked(PickFor, Option<PathBuf>),
+    Discovered(Vec<tl_core::import::Detected>),
+    /// An instance of another launcher was read; the folder is a temporary
+    /// one to delete afterwards when it came out of an archive.
+    ImportDetected(Result<(tl_core::import::Detected, Option<PathBuf>)>),
 }
 
 pub struct Job {
@@ -115,6 +120,15 @@ pub struct Toast {
     pub text: String,
     pub error: bool,
     pub at: Instant,
+}
+
+/// The "Import" window.
+pub struct ImportState {
+    pub open: bool,
+    pub found: Loadable<Vec<tl_core::import::Detected>>,
+    pub filter: String,
+    /// An instance whose version or loader the user must confirm.
+    pub confirm: Option<(tl_core::import::Detected, Option<PathBuf>)>,
 }
 
 pub struct NewInstance {
@@ -188,6 +202,7 @@ pub struct App {
     pub show_activity: bool,
     pub versions: Loadable<Vec<VersionEntry>>,
     pub new_inst: NewInstance,
+    pub import: ImportState,
     pub browse: Browse,
     pub server: ServerTab,
     pub game: Option<Game>,
@@ -242,6 +257,7 @@ impl App {
                 loader_versions: Loadable::Idle,
                 loaded_for: None,
             },
+            import: ImportState { open: false, found: Loadable::Idle, filter: String::new(), confirm: None },
             browse: Browse {
                 site: Site::Modrinth,
                 kind: Kind::Mod,
@@ -290,6 +306,9 @@ impl App {
                 app.new_inst.loader = Loader::Fabric;
                 app.versions = Loadable::Loading;
                 app.fetch(|| Msg::Versions(tl_core::mojang::version_list()));
+            }
+            if std::env::var_os("TORNADO_IMPORT").is_some() {
+                app.open_import();
             }
             if let Ok(q) = std::env::var("TORNADO_QUERY") {
                 app.browse.query = q;
@@ -384,6 +403,11 @@ impl App {
             dialog = dialog.add_filter(name, exts);
         }
         self.fetch(move || Msg::Picked(purpose, dialog.pick_file()));
+    }
+
+    pub fn pick_folder(&self, purpose: PickFor, title: &str) {
+        let dialog = rfd::FileDialog::new().set_title(title);
+        self.fetch(move || Msg::Picked(purpose, dialog.pick_folder()));
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -500,6 +524,11 @@ impl App {
                     self.picked(purpose, path);
                 }
             }
+            Msg::Discovered(list) => self.import.found = Loadable::Ready(list),
+            Msg::ImportDetected(r) => match r {
+                Ok((d, temp)) => self.import_detected(d, temp),
+                Err(e) => self.toast(format!("{e:#}"), true),
+            },
         }
     }
 

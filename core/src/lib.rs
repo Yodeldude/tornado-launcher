@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod curseforge;
+pub mod import;
 pub mod instance;
 pub mod launch;
 pub mod loaders;

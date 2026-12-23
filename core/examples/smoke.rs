@@ -191,6 +191,61 @@ fn main() -> Result<()> {
                 println!("  log: {line}");
             }
         }
+        Some("cf") => {
+            use tl_core::sites::{self, Kind, Site};
+            let key = std::env::var("TL_CF_KEY")?;
+            let hits = sites::search(Site::CurseForge, &key, &args[2], Kind::Mod, Some("1.20.1"), Some(Loader::Forge))?;
+            println!("mods: {} hits; first: {:?}", hits.len(), hits.iter().take(3).map(|h| format!("{} ({} dl)", h.title, h.downloads)).collect::<Vec<_>>());
+            let files = sites::files(Site::CurseForge, &key, &hits[0].id, Some("1.20.1"), Some(Loader::Forge))?;
+            println!("files: {}; first: {} url={} sha1={} versions={:?}", files.len(), files[0].file_name, files[0].url.is_some(), files[0].sha1.is_some(), files[0].game_versions);
+            let f = files.iter().find(|f| f.url.is_some()).ok_or_else(|| anyhow!("no downloadable file"))?;
+            let dest = paths.cache().join(&f.file_name);
+            tl_core::net::download(&tl_core::net::Download { url: f.url.clone().unwrap(), path: dest.clone(), sha1: f.sha1.clone(), size: Some(f.size) }, &p)?;
+            println!("downloaded {} bytes, hash checked", std::fs::metadata(&dest)?.len());
+            let sha1 = tl_core::net::sha1_file(&dest)?;
+            let links = tl_core::curseforge::lookup_files(&key, &[(sha1.clone(), dest.as_path())])?;
+            println!("fingerprint lookup gives the same link: {:?}", links.get(&sha1).map(|u| u == f.url.as_ref().unwrap()));
+            if args[3] == "-" {
+                return Ok(());
+            }
+            let packs = sites::search(Site::CurseForge, &key, &args[3], Kind::Modpack, None, None)?;
+            println!("modpacks: {} hits; first: {:?}", packs.len(), packs.iter().take(3).map(|h| h.title.clone()).collect::<Vec<_>>());
+            let pf = sites::files(Site::CurseForge, &key, &packs[0].id, None, None)?;
+            let f = pf.iter().find(|f| f.url.is_some()).ok_or_else(|| anyhow!("no downloadable pack file"))?;
+            println!("pack file: {} ({} bytes) {:?}", f.file_name, f.size, f.game_versions);
+            let zip = paths.cache().join(&f.file_name);
+            tl_core::net::download(&tl_core::net::Download { url: f.url.clone().unwrap(), path: zip.clone(), sha1: f.sha1.clone(), size: Some(f.size) }, &p)?;
+            let w = watch(&p);
+            let r = tl_core::curseforge::install_modpack(&paths, &key, &zip, None, &p);
+            p.cancel();
+            let _ = w.join();
+            let inst = r?;
+            println!("installed pack {} -> {} ({} mods)", inst.id, inst.version_id, instance::list_mods(&paths, &inst).len());
+        }
+        Some("discover") => {
+            for d in tl_core::import::discover() {
+                println!("{:<18} {:<38} mc={:<8} {:<9} {:<22} guessed={} {}", d.launcher, d.name.chars().take(38).collect::<String>(), d.mc_version, d.loader.label(), d.loader_version, d.guessed, d.game_dir.display());
+            }
+        }
+        Some("import") => {
+            let w = watch(&p);
+            let path = PathBuf::from(&args[2]);
+            let (d, temp) = if path.is_dir() {
+                (tl_core::import::detect_dir(&path).ok_or_else(|| anyhow!("nothing detected"))?, None)
+            } else {
+                let (d, t) = tl_core::import::open_archive(&paths, &path, &p)?;
+                (d, Some(t))
+            };
+            println!("detected: {} | {} | mc {} | {} {} | guessed {}", d.launcher, d.name, d.mc_version, d.loader.label(), d.loader_version, d.guessed);
+            let r = tl_core::import::import_dir(&paths, &d, &p);
+            if let Some(t) = temp {
+                let _ = std::fs::remove_dir_all(t);
+            }
+            p.cancel();
+            let _ = w.join();
+            let inst = r?;
+            println!("imported as {} -> version {} ({} mods)", inst.id, inst.version_id, instance::list_mods(&paths, &inst).len());
+        }
         _ => bail!("unknown command"),
     }
     Ok(())

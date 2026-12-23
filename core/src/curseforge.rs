@@ -197,7 +197,7 @@ pub fn install_modpack(paths: &Paths, key: &str, zip_path: &Path, name: Option<&
         .and_then(|l| l["id"].as_str())
         .unwrap_or("");
     let (loader, loader_version) = match loader_id.split_once('-') {
-        Some(("forge", v)) => (Loader::Forge, format!("{mc}-{v}")),
+        Some(("forge", v)) => (Loader::Forge, crate::loaders::resolve_forge(mc, v)),
         Some(("neoforge", v)) => (Loader::NeoForge, v.to_string()),
         Some(("fabric", v)) => (Loader::Fabric, v.to_string()),
         Some(("quilt", v)) => (Loader::Quilt, v.to_string()),
