@@ -288,3 +288,141 @@ pub fn add_local_mod(paths: &Paths, inst: &Instance, source: &std::path::Path) -
     fs::copy(source, dir.join(&name))?;
     Ok(name)
 }
+
+/// A settings file of a mod, or the game's own `options.txt`.
+#[derive(Clone, Debug)]
+pub struct ConfigFile {
+    /// Path inside the game folder, with `/` between parts.
+    pub rel: String,
+    pub size: u64,
+}
+
+/// Folders of an instance that hold settings files.
+const CONFIG_FOLDERS: [&str; 2] = ["config", "defaultconfigs"];
+/// Settings files that sit in the game folder itself.
+const CONFIG_ROOT_FILES: [&str; 3] = ["options.txt", "optionsof.txt", "optionsshaders.txt"];
+/// Largest settings file the launcher opens for editing.
+pub const MAX_CONFIG_BYTES: u64 = 512 * 1024;
+/// File types that are text and safe to edit.
+const CONFIG_TYPES: [&str; 17] = ["toml", "json", "json5", "jsonc", "cfg", "conf", "config", "properties", "txt", "yml", "yaml", "ini", "snbt", "xml", "mcmeta", "js", "zs"];
+
+fn is_config(rel: &str) -> bool {
+    if !tl_common::valid_rel_path(rel) {
+        return false;
+    }
+    if CONFIG_ROOT_FILES.contains(&rel) {
+        return true;
+    }
+    let in_folder = CONFIG_FOLDERS.iter().any(|f| rel.strip_prefix(f).is_some_and(|rest| rest.starts_with('/')));
+    let ext = rel.rsplit('/').next().and_then(|name| name.rsplit_once('.')).map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    in_folder && CONFIG_TYPES.contains(&ext.as_str())
+}
+
+fn walk_configs(dir: &std::path::Path, rel: &str, depth: u32, out: &mut Vec<ConfigFile>) {
+    if depth > 8 || out.len() >= 5000 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let child = format!("{rel}/{name}");
+        // `file_type` does not follow links, so a link cannot lead outside.
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            walk_configs(&e.path(), &child, depth + 1, out);
+        } else if kind.is_file() && is_config(&child) {
+            out.push(ConfigFile { rel: child, size: e.metadata().map(|m| m.len()).unwrap_or(0) });
+        }
+    }
+}
+
+/// Settings files of an instance: the game's options, then everything
+/// editable under `config` and `defaultconfigs`.
+pub fn list_configs(paths: &Paths, inst: &Instance) -> Vec<ConfigFile> {
+    let game = inst.game_dir(paths);
+    let mut out = vec![];
+    for name in CONFIG_ROOT_FILES {
+        if let Ok(meta) = fs::symlink_metadata(game.join(name)) {
+            if meta.is_file() {
+                out.push(ConfigFile { rel: name.to_string(), size: meta.len() });
+            }
+        }
+    }
+    let mut rest = vec![];
+    for folder in CONFIG_FOLDERS {
+        walk_configs(&game.join(folder), folder, 0, &mut rest);
+    }
+    rest.sort_by(|a, b| a.rel.to_lowercase().cmp(&b.rel.to_lowercase()));
+    out.extend(rest);
+    out
+}
+
+fn config_path(paths: &Paths, inst: &Instance, rel: &str) -> Result<std::path::PathBuf> {
+    if !is_config(rel) {
+        bail!("{rel} is not a settings file the launcher edits");
+    }
+    let path = inst.game_dir(paths).join(rel);
+    let meta = fs::symlink_metadata(&path).with_context(|| format!("{rel} is no longer there"))?;
+    if !meta.is_file() {
+        bail!("{rel} is not a plain file");
+    }
+    if meta.len() > MAX_CONFIG_BYTES {
+        bail!("{rel} is too big to edit here; open it in a text editor instead");
+    }
+    Ok(path)
+}
+
+/// Reads a settings file as text.
+pub fn read_config(paths: &Paths, inst: &Instance, rel: &str) -> Result<String> {
+    let path = config_path(paths, inst, rel)?;
+    String::from_utf8(fs::read(path)?).map_err(|_| anyhow::anyhow!("{rel} is not plain text; open it in a text editor instead"))
+}
+
+/// Replaces the text of a settings file that already exists.
+pub fn write_config(paths: &Paths, inst: &Instance, rel: &str, text: &str) -> Result<()> {
+    let path = config_path(paths, inst, rel)?;
+    let tmp = path.with_extension("tornado-tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, &path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn only_settings_files_can_be_edited() {
+        for ok in ["options.txt", "config/sodium-options.json", "config/create/client.toml", "defaultconfigs/x-server.toml"] {
+            assert!(is_config(ok), "{ok}");
+        }
+        for bad in ["mods/a.jar", "config/../options.txt", "/etc/passwd", "config/cache.bin", "configx/a.toml", "saves/w/level.dat", "config", "servers.dat"] {
+            assert!(!is_config(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reads_and_writes_a_config() {
+        let root = std::env::temp_dir().join(format!("tl-config-{}-{}", std::process::id(), crate::now()));
+        let paths = Paths::new(root.clone());
+        let inst = create(&paths, "c", "1.21.1", Loader::Vanilla, "").unwrap();
+        let game = inst.game_dir(&paths);
+        fs::create_dir_all(game.join("config/sub")).unwrap();
+        fs::write(game.join("config/sub/a.toml"), "x = 1\n").unwrap();
+        fs::write(game.join("config/blob.bin"), [0u8, 159, 146]).unwrap();
+        fs::write(game.join("options.txt"), "fov:0.5\n").unwrap();
+        let list: Vec<String> = list_configs(&paths, &inst).into_iter().map(|c| c.rel).collect();
+        assert_eq!(list, ["options.txt", "config/sub/a.toml"]);
+        write_config(&paths, &inst, "config/sub/a.toml", "x = 2\n").unwrap();
+        assert_eq!(read_config(&paths, &inst, "config/sub/a.toml").unwrap(), "x = 2\n");
+        assert!(write_config(&paths, &inst, "config/new.toml", "").is_err());
+        assert!(write_config(&paths, &inst, "config/../instance.json", "").is_err());
+        assert!(!game.join("config/sub/a.tornado-tmp").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+}

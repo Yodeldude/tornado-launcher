@@ -172,7 +172,25 @@ pub enum InstView {
     ResourcePacks,
     Shaders,
     Worlds,
+    Configs,
     Options,
+}
+
+/// The "Configs" page of one instance.
+pub struct ConfigState {
+    pub instance: String,
+    pub files: Vec<tl_core::instance::ConfigFile>,
+    pub filter: String,
+    pub open: Option<OpenConfig>,
+}
+
+/// A settings file open in the editor.
+pub struct OpenConfig {
+    pub rel: String,
+    pub text: String,
+    /// The text as it is on disk, to tell whether there are changes.
+    pub saved: String,
+    pub error: Option<String>,
 }
 
 /// What is known about the mods of one instance, by file name.
@@ -303,6 +321,7 @@ pub struct App {
     pub plugin_updates: Option<ModUpdateState>,
     pub inst_view: InstView,
     pub mod_updates: Option<ModUpdateState>,
+    pub configs: Option<ConfigState>,
     pub mod_info: Option<ModInfoState>,
     pub mod_page: Option<ModPageState>,
     pub md_cache: egui_commonmark::CommonMarkCache,
@@ -379,6 +398,7 @@ impl App {
             plugin_updates: None,
             inst_view: InstView::Mods,
             mod_updates: None,
+            configs: None,
             mod_info: None,
             mod_page: None,
             md_cache: egui_commonmark::CommonMarkCache::default(),
@@ -447,6 +467,7 @@ impl App {
                 Ok("shaders") => InstView::Shaders,
                 Ok("worlds") => InstView::Worlds,
                 Ok("options") => InstView::Options,
+                Ok("configs") => InstView::Configs,
                 _ => InstView::Mods,
             };
             if let (Some(id), true) = (app.selected.clone(), std::env::var_os("TORNADO_CHECK_MODS").is_some()) {

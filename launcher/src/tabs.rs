@@ -13,7 +13,7 @@ use tl_core::{
     sites::{self, Hit, Kind, Site, SiteFile},
 };
 
-use crate::{App, InstView, Loadable, Login, ModInfoState, ModPageState, ModUpdateState, Msg, PickFor, Tab, ACCENT, BAD, DIM, GOOD};
+use crate::{App, ConfigState, InstView, Loadable, Login, ModInfoState, OpenConfig, ModPageState, ModUpdateState, Msg, PickFor, Tab, ACCENT, BAD, DIM, GOOD};
 
 pub fn fmt_size(bytes: u64) -> String {
     let b = bytes as f64;
@@ -332,6 +332,7 @@ impl App {
                     (InstView::ResourcePacks, "Resource packs"),
                     (InstView::Shaders, "Shaders"),
                     (InstView::Worlds, "Worlds"),
+                    (InstView::Configs, "Configs"),
                     (InstView::Options, "Options"),
                 ] {
                     if ui.selectable_label(self.inst_view == view, label).clicked() {
@@ -345,6 +346,7 @@ impl App {
                 InstView::ResourcePacks => self.view_content(ui, &inst, Kind::ResourcePack, log_open, &mut acts),
                 InstView::Shaders => self.view_content(ui, &inst, Kind::Shader, log_open, &mut acts),
                 InstView::Worlds => self.view_worlds(ui, &inst, log_open, &mut acts),
+                InstView::Configs => self.view_configs(ui, &inst, log_open),
                 InstView::Options => self.view_options(ui, &inst, &mut acts),
             }
 
@@ -775,6 +777,144 @@ impl App {
     }
 
     /// Settings that apply to one instance only.
+    /// Settings files of the instance's mods and of the game, with an
+    /// editor for them.
+    fn view_configs(&mut self, ui: &mut egui::Ui, inst: &instance::Instance, log_open: bool) {
+        if !self.configs.as_ref().is_some_and(|c| c.instance == inst.id) {
+            let mut st = ConfigState { instance: inst.id.clone(), files: instance::list_configs(&self.paths, inst), filter: String::new(), open: None };
+            // Development aid: open the first file whose path contains this.
+            if let (Ok(want), true) = (std::env::var("TORNADO_CONFIG"), self.shot.is_some()) {
+                if let Some(f) = st.files.iter().find(|f| f.rel.contains(&want)) {
+                    let rel = f.rel.clone();
+                    st.open = Some(match instance::read_config(&self.paths, inst, &rel) {
+                        Ok(text) => OpenConfig { rel, saved: text.clone(), text, error: None },
+                        Err(e) => OpenConfig { rel, text: String::new(), saved: String::new(), error: Some(format!("{e:#}")) },
+                    });
+                }
+            }
+            self.configs = Some(st);
+        }
+        let paths = self.paths.clone();
+        let Some(st) = self.configs.as_mut() else { return };
+        let game_dir = inst.game_dir(&paths);
+
+        if let Some(open) = st.open.as_mut() {
+            let changed = open.text != open.saved;
+            let unreadable = open.error.is_some() && open.saved.is_empty() && open.text.is_empty();
+            let (mut back, mut save, mut revert) = (false, false, false);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!changed, egui::Button::new("Back to configs")).on_disabled_hover_text("Save or discard your changes first").clicked() {
+                    back = true;
+                }
+                if ui.add_enabled(changed, egui::Button::new(RichText::new("Save").strong())).on_hover_text("Ctrl+S").clicked() {
+                    save = true;
+                }
+                if ui.add_enabled(changed, egui::Button::new("Discard changes")).clicked() {
+                    revert = true;
+                }
+                if ui.button("Open in text editor").clicked() {
+                    let _ = open::that(game_dir.join(&open.rel));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&open.rel).strong());
+                if changed {
+                    ui.label(RichText::new("not saved").color(ACCENT).small());
+                }
+            });
+            if let Some(e) = &open.error {
+                show_error(ui, e);
+            }
+            if changed && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+                save = true;
+            }
+            if !unreadable {
+                egui::ScrollArea::both().id_salt("config_editor").max_height(list_height(ui, log_open)).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add(egui::TextEdit::multiline(&mut open.text).code_editor().desired_width(f32::INFINITY).desired_rows(24));
+                });
+            }
+            if save {
+                match instance::write_config(&paths, inst, &open.rel, &open.text) {
+                    Ok(()) => {
+                        open.saved = open.text.clone();
+                        open.error = None;
+                    }
+                    Err(e) => open.error = Some(format!("Could not save: {e:#}")),
+                }
+            }
+            if revert {
+                open.text = open.saved.clone();
+                open.error = None;
+            }
+            if back {
+                st.open = None;
+                st.files = instance::list_configs(&paths, inst);
+            }
+            return;
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(count(st.files.len(), "settings file", "settings files")).strong());
+            ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("Search").desired_width(200.0));
+            if ui.small_button("Refresh").clicked() {
+                st.files = instance::list_configs(&paths, inst);
+            }
+            if ui.small_button("Open config folder").clicked() {
+                let dir = game_dir.join("config");
+                let _ = std::fs::create_dir_all(&dir).map(|_| open::that(&dir));
+            }
+        });
+        ui.label(dim("Settings of this instance only: the game's options and the settings files of its mods. Close the game before editing, or it may overwrite your changes.").small());
+        if st.files.is_empty() {
+            ui.label(dim("No settings files yet. Mods create them the first time the game starts."));
+            return;
+        }
+        let filter = st.filter.to_lowercase();
+        let words: Vec<&str> = filter.split_whitespace().collect();
+        let shown: Vec<&instance::ConfigFile> = st.files.iter().filter(|f| {
+            let hay = f.rel.to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        }).collect();
+        if shown.is_empty() {
+            ui.label(dim("No settings file matches that search."));
+        }
+        let mut chosen: Option<String> = None;
+        let row = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+        egui::ScrollArea::vertical().id_salt("configs").max_height(list_height(ui, log_open)).auto_shrink([false, true]).show_rows(ui, row, shown.len(), |ui, rows| {
+            for f in &shown[rows] {
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(dim(fmt_size(f.size)).small());
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            // Folder part dimmed, file name plain.
+                            let (folder, name) = f.rel.rsplit_once('/').map(|(a, b)| (format!("{a}/"), b)).unwrap_or((String::new(), &f.rel));
+                            let mut job = egui::text::LayoutJob::default();
+                            let font = egui::TextStyle::Body.resolve(ui.style());
+                            job.append(&folder, 0.0, egui::TextFormat { font_id: font.clone(), color: DIM, ..Default::default() });
+                            job.append(name, 0.0, egui::TextFormat { font_id: font, color: ui.visuals().text_color(), ..Default::default() });
+                            let too_big = f.size > instance::MAX_CONFIG_BYTES;
+                            let resp = ui.add(egui::Label::new(job).truncate().selectable(false).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let resp = if too_big { resp.on_hover_text("Too big to edit here; opens in your text editor") } else { resp };
+                            if resp.clicked() {
+                                if too_big {
+                                    let _ = open::that(game_dir.join(&f.rel));
+                                } else {
+                                    chosen = Some(f.rel.clone());
+                                }
+                            }
+                        });
+                    });
+                });
+            }
+        });
+        if let Some(rel) = chosen {
+            st.open = Some(match instance::read_config(&paths, inst, &rel) {
+                Ok(text) => OpenConfig { rel, saved: text.clone(), text, error: None },
+                Err(e) => OpenConfig { rel, text: String::new(), saved: String::new(), error: Some(format!("{e:#}")) },
+            });
+        }
+    }
+
     fn view_options(&mut self, ui: &mut egui::Ui, inst: &instance::Instance, acts: &mut Vec<InstAct>) {
         egui::Grid::new("inst_options").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
             ui.label("Memory");
