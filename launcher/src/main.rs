@@ -284,6 +284,8 @@ pub struct App {
     pub instances: Vec<Instance>,
     pub tab: Tab,
     pub selected: Option<String>,
+    /// Text typed into the search box above the instance list.
+    pub inst_filter: String,
     pub tx: mpsc::Sender<Msg>,
     pub rx: mpsc::Receiver<Msg>,
     pub jobs: Vec<Job>,
@@ -344,6 +346,7 @@ impl App {
         let mut app = App {
             ctx: cc.egui_ctx.clone(),
             selected: instances.first().map(|i| i.id.clone()),
+            inst_filter: std::env::var("TORNADO_FILTER").unwrap_or_default(),
             paths,
             settings,
             accounts,

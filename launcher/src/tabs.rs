@@ -213,8 +213,26 @@ impl App {
 
         let mut acts = vec![];
         egui::SidePanel::left("instance_list").resizable(true).default_width(240.0).width_range(180.0..=360.0).show_inside(ui, |ui| {
+            ui.horizontal(|ui| {
+                let clear = !self.inst_filter.is_empty();
+                let width = ui.available_width() - if clear { 28.0 } else { 0.0 };
+                ui.add(egui::TextEdit::singleline(&mut self.inst_filter).hint_text("Search instances").desired_width(width));
+                if clear && ui.small_button("x").on_hover_text("Clear the search").clicked() {
+                    self.inst_filter.clear();
+                }
+            });
+            ui.add_space(4.0);
+            // Every word typed has to appear in the name or the version line.
+            let filter = self.inst_filter.to_lowercase();
+            let words: Vec<&str> = filter.split_whitespace().collect();
+            let mut shown = 0;
             egui::ScrollArea::vertical().id_salt("instances").show(ui, |ui| {
                 for inst in &self.instances {
+                    let hay = format!("{} {}", inst.name, inst.describe()).to_lowercase();
+                    if !words.iter().all(|w| hay.contains(w)) {
+                        continue;
+                    }
+                    shown += 1;
                     let selected = self.selected.as_deref() == Some(inst.id.as_str());
                     let mut title = RichText::new(&inst.name).size(15.0);
                     if selected {
@@ -230,6 +248,9 @@ impl App {
                     }
                     ui.label(dim(tag).small());
                     ui.add_space(4.0);
+                }
+                if shown == 0 {
+                    ui.label(dim("No instance matches that search."));
                 }
             });
         });
