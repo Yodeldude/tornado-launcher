@@ -234,6 +234,12 @@ fn main() -> Result<()> {
             if args.get(3).map(String::as_str) == Some("apply") {
                 let n = tl_core::updates::apply(&paths, &mods, &updates, &p)?;
                 println!("applied {n}; now {} mods", instance::list_mods(&paths, &inst).len());
+                let mut inst = inst;
+                if let Some(link) = inst.pack.as_mut().filter(|l| !l.server.is_empty()) {
+                    tl_core::updates::record_in_pack(&mut link.files, &mods, &updates);
+                    println!("pack record now: {:?}", link.files.keys().collect::<Vec<_>>());
+                    inst.save(&paths)?;
+                }
                 let (again, _) = tl_core::updates::check(&mods, &inst.mc_version, inst.loader, &key, &p)?;
                 println!("updates left after applying: {}", again.len());
             }

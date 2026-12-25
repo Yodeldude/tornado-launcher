@@ -151,3 +151,57 @@ pub fn apply(paths: &Paths, mods_dir: &Path, updates: &[ModUpdate], p: &Progress
     }
     Ok(done)
 }
+
+/// After [`apply`] on an instance that follows a modpack: swaps the
+/// replaced mod files for the new ones in the record of files the pack
+/// put in place. The pack's next version then removes the updated files
+/// like any other file it no longer ships, instead of leaving two
+/// versions of a mod side by side.
+pub fn record_in_pack(record: &mut std::collections::BTreeMap<String, String>, mods_dir: &Path, updates: &[ModUpdate]) {
+    for u in updates {
+        let new = mods_dir.join(&u.new_file);
+        // Only updates that were really applied: new file there, old one gone.
+        if !new.is_file() || (u.new_file != u.old_file && mods_dir.join(&u.old_file).exists()) {
+            continue;
+        }
+        let Ok(sha1) = net::sha1_file(&new) else { continue };
+        record.remove(&format!("mods/{}", u.old_file));
+        record.insert(format!("mods/{}", u.new_file), sha1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn update(old: &str, new: &str) -> ModUpdate {
+        ModUpdate { old_file: old.into(), new_file: new.into(), version: String::new(), channel: "release".into(), old_channel: "release".into(), url: String::new(), sha1: None, size: 0, site: Site::Modrinth }
+    }
+
+    #[test]
+    fn updated_mod_is_replaced_by_the_next_pack_version() {
+        let dir = std::env::temp_dir().join(format!("tl-record-{}-{}", std::process::id(), crate::now()));
+        let mods = dir.join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        // The pack installed a-1.jar and b-1.jar; the player updated a to a-2.jar.
+        fs::write(mods.join("a-2.jar"), b"new a").unwrap();
+        fs::write(mods.join("b-1.jar"), b"b").unwrap();
+        fs::write(mods.join("own.jar"), b"added by the player").unwrap();
+        let mut record: BTreeMap<String, String> = [("mods/a-1.jar".to_string(), "0".repeat(40)), ("mods/b-1.jar".to_string(), net::sha1_file(&mods.join("b-1.jar")).unwrap())].into();
+        // The second update was not applied (its new file is missing), so it changes nothing.
+        record_in_pack(&mut record, &mods, &[update("a-1.jar", "a-2.jar"), update("b-1.jar", "b-2.jar")]);
+        assert_eq!(record.keys().collect::<Vec<_>>(), ["mods/a-2.jar", "mods/b-1.jar"]);
+        assert_eq!(record["mods/a-2.jar"], net::sha1_file(&mods.join("a-2.jar")).unwrap());
+
+        // The pack's next version ships only b-1.jar: the updated a-2.jar
+        // goes, the player's own mod stays.
+        let server = crate::packs::Server::new("http://127.0.0.1:9", "").unwrap();
+        let files = vec![tl_common::PackFile { path: "mods/b-1.jar".into(), sha1: record["mods/b-1.jar"].clone(), size: 1, url: None }];
+        let after = crate::packs::sync_files(&dir, &files, &record, &server, &Progress::new()).unwrap();
+        assert!(!mods.join("a-2.jar").exists());
+        assert!(mods.join("b-1.jar").exists() && mods.join("own.jar").exists());
+        assert_eq!(after.keys().collect::<Vec<_>>(), ["mods/b-1.jar"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+}

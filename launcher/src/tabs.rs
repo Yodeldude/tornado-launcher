@@ -444,7 +444,16 @@ impl App {
                 let chosen: Vec<_> = list.into_iter().filter(|(_, on)| *on).map(|(u, _)| u).collect();
                 let paths = self.paths.clone();
                 self.job(format!("Updating mods of {}", inst.name), move |p| {
-                    let n = tl_core::updates::apply(&paths, &inst.game_dir(&paths).join("mods"), &chosen, p)?;
+                    let mut inst = inst;
+                    let mods = inst.game_dir(&paths).join("mods");
+                    let n = tl_core::updates::apply(&paths, &mods, &chosen, p)?;
+                    // For an instance that follows a pack, note the new
+                    // files as the pack's, so the pack's next version
+                    // replaces them instead of adding a second copy.
+                    if let Some(link) = inst.pack.as_mut().filter(|l| !l.server.is_empty()) {
+                        tl_core::updates::record_in_pack(&mut link.files, &mods, &chosen);
+                        inst.save(&paths)?;
+                    }
                     Ok(format!("Updated {n} mods in {}", inst.name))
                 });
             }
@@ -504,12 +513,12 @@ impl App {
             if ui.small_button("Add a mod file…").clicked() {
                 acts.push(InstAct::AddMod(inst.id.clone()));
             }
-            if !managed && !mods.is_empty() && ui.add_enabled(!busy && !running, egui::Button::new("Check for updates").small()).clicked() {
+            if !mods.is_empty() && ui.add_enabled(!busy && !running, egui::Button::new("Check for updates").small()).clicked() {
                 acts.push(InstAct::CheckModUpdates(inst.id.clone()));
             }
         });
         if managed {
-            ui.label(dim("This instance follows a modpack on your server, so its mods are updated with the pack.").small());
+            ui.label(dim("This instance follows a modpack on your server. Mod updates you apply here change only your copy, and the next version of the pack replaces them. To give them to everyone, use \"Upload as modpack\".").small());
         }
         if inst.loader == Loader::Vanilla && mods.is_empty() {
             ui.label(dim("Vanilla instances do not load mods. Create an instance with a mod loader to use them."));
