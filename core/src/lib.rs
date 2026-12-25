@@ -8,6 +8,7 @@ pub mod import;
 pub mod instance;
 pub mod launch;
 pub mod loaders;
+pub mod modinfo;
 pub mod modrinth;
 pub mod mojang;
 pub mod net;

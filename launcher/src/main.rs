@@ -136,6 +136,10 @@ pub enum Msg {
     /// An instance of another launcher was read; the folder is a temporary
     /// one to delete afterwards when it came out of an archive.
     ImportDetected(Result<(tl_core::import::Detected, Option<PathBuf>)>),
+    /// Names, descriptions and icons for the mods of (instance, list signature).
+    ModInfo(String, u64, Result<HashMap<String, tl_core::modinfo::ModInfo>>),
+    /// The long description for the mod page of (instance, file).
+    ModPage(String, String, Result<tl_core::modinfo::Page>),
 }
 
 pub struct Job {
@@ -169,6 +173,24 @@ pub enum InstView {
     Shaders,
     Worlds,
     Options,
+}
+
+/// What is known about the mods of one instance, by file name.
+pub struct ModInfoState {
+    pub instance: String,
+    /// Changes when files are added, removed or replaced.
+    pub sig: u64,
+    pub map: HashMap<String, tl_core::modinfo::ModInfo>,
+    pub loading: bool,
+}
+
+/// The page of one mod, shown in place of the mod list.
+pub struct ModPageState {
+    pub instance: String,
+    /// File name without `.disabled`.
+    pub file: String,
+    pub info: tl_core::modinfo::ModInfo,
+    pub page: Loadable<tl_core::modinfo::Page>,
 }
 
 /// Mod updates found for one instance; the flag says whether to apply each.
@@ -279,6 +301,9 @@ pub struct App {
     pub plugin_updates: Option<ModUpdateState>,
     pub inst_view: InstView,
     pub mod_updates: Option<ModUpdateState>,
+    pub mod_info: Option<ModInfoState>,
+    pub mod_page: Option<ModPageState>,
+    pub md_cache: egui_commonmark::CommonMarkCache,
     /// Worlds of (instance id), read at the given time.
     pub worlds_cache: Option<(String, Instant, Vec<tl_core::worlds::World>)>,
     /// Where this program is on disk, noted at start.
@@ -304,6 +329,8 @@ pub struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, paths: Paths) -> Self {
         style(&cc.egui_ctx);
+        // Lets the window show pictures from the web and from files.
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let (tx, rx) = mpsc::channel();
         let mut settings = Settings::load(&paths);
         if settings.server_url.is_empty() {
@@ -349,6 +376,9 @@ impl App {
             plugin_updates: None,
             inst_view: InstView::Mods,
             mod_updates: None,
+            mod_info: None,
+            mod_page: None,
+            md_cache: egui_commonmark::CommonMarkCache::default(),
             worlds_cache: None,
             exe: std::env::current_exe().ok(),
             self_update: None,
@@ -763,6 +793,27 @@ impl App {
                 Ok((d, temp)) => self.import_detected(d, temp),
                 Err(e) => self.toast(format!("{e:#}"), true),
             },
+            Msg::ModInfo(instance, sig, r) => {
+                if let Some(st) = self.mod_info.as_mut().filter(|st| st.instance == instance && st.sig == sig) {
+                    st.loading = false;
+                    match r {
+                        Ok(map) => st.map = map,
+                        Err(e) => self.activity.push(format!("Could not read mod details: {e:#}")),
+                    }
+                    // Development aid: open the page of the first mod whose file name contains this.
+                    if let Ok(want) = std::env::var("TORNADO_MODPAGE") {
+                        let found = self.mod_info.as_ref().and_then(|st| st.map.keys().find(|k| k.to_lowercase().contains(&want.to_lowercase())).cloned());
+                        if let (Some(file), true) = (found, self.shot.is_some() && self.mod_page.is_none()) {
+                            self.open_mod_page(&instance, &file);
+                        }
+                    }
+                }
+            }
+            Msg::ModPage(instance, file, r) => {
+                if let Some(st) = self.mod_page.as_mut().filter(|st| st.instance == instance && st.file == file) {
+                    st.page.set(r);
+                }
+            }
         }
     }
 

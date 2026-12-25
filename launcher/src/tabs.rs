@@ -13,7 +13,7 @@ use tl_core::{
     sites::{self, Hit, Kind, Site, SiteFile},
 };
 
-use crate::{App, InstView, Loadable, Login, ModUpdateState, Msg, PickFor, Tab, ACCENT, BAD, DIM, GOOD};
+use crate::{App, InstView, Loadable, Login, ModInfoState, ModPageState, ModUpdateState, Msg, PickFor, Tab, ACCENT, BAD, DIM, GOOD};
 
 pub fn fmt_size(bytes: u64) -> String {
     let b = bytes as f64;
@@ -69,6 +69,18 @@ enum InstAct {
     PickJava(String),
     SetJava(String, String),
     SetJvmArgs(String, String),
+}
+
+/// A mod's icon in a square of `size`, or its first letter when it has none.
+fn mod_icon(ui: &mut egui::Ui, icon: &str, name: &str, size: f32) {
+    if icon.is_empty() {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 5.0, ui.visuals().faint_bg_color);
+        let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), DIM);
+    } else {
+        ui.add(egui::Image::new(icon.to_string()).fit_to_exact_size(egui::vec2(size, size)).corner_radius(5.0).show_loading_spinner(false));
+    }
 }
 
 /// Height for a list on the instance page, leaving room for the game log.
@@ -456,6 +468,12 @@ impl App {
     }
 
     fn view_mods(&mut self, ui: &mut egui::Ui, inst: &instance::Instance, running: bool, log_open: bool, acts: &mut Vec<InstAct>) {
+        if self.mod_page.as_ref().is_some_and(|p| p.instance != inst.id) {
+            self.close_mod_page();
+        }
+        if self.mod_page.is_some() {
+            return self.view_mod_page(ui, log_open);
+        }
         let mods = instance::list_mods(&self.paths, inst);
         // Mods of a pack from the pack server change with the pack.
         let managed = inst.pack.as_ref().is_some_and(|l| !l.server.is_empty());
@@ -488,24 +506,175 @@ impl App {
             self.mod_updates = None;
         }
 
-        egui::ScrollArea::vertical().id_salt("mods").max_height(list_height(ui, log_open)).auto_shrink([false, true]).show(ui, |ui| {
-            for m in &mods {
-                ui.horizontal(|ui| {
+        // Names, descriptions and icons arrive in the background; file
+        // names show until then.
+        let sig = mods.iter().fold(mods.len() as u64, |h, m| {
+            tl_core::modinfo::key(&m.file_name).bytes().fold(h.rotate_left(7) ^ m.size, |h, b| h.wrapping_mul(1_099_511_628_211) ^ b as u64)
+        });
+        if !self.mod_info.as_ref().is_some_and(|st| st.instance == inst.id && st.sig == sig) {
+            let map = self.mod_info.take().filter(|st| st.instance == inst.id).map(|st| st.map).unwrap_or_default();
+            self.mod_info = Some(ModInfoState { instance: inst.id.clone(), sig, map, loading: !mods.is_empty() });
+            if !mods.is_empty() {
+                let (paths, dir, key, id) = (self.paths.clone(), inst.game_dir(&self.paths).join("mods"), self.cf_key(), inst.id.clone());
+                self.fetch(move || Msg::ModInfo(id, sig, tl_core::modinfo::load(&paths, &dir, &key, &tl_core::Progress::new())));
+            }
+        }
+        let empty = std::collections::HashMap::new();
+        let (info, loading) = self.mod_info.as_ref().map(|st| (&st.map, st.loading)).unwrap_or((&empty, false));
+        if loading && info.is_empty() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(dim("Looking up mod names and icons…").small());
+            });
+        }
+
+        const ROW: f32 = 44.0;
+        const ICON: f32 = 36.0;
+        let mut open_page: Option<String> = None;
+        egui::ScrollArea::vertical().id_salt("mods").max_height(list_height(ui, log_open)).auto_shrink([false, true]).show_rows(ui, ROW, mods.len(), |ui, rows| {
+            for m in &mods[rows] {
+                let file = tl_core::modinfo::key(&m.file_name);
+                let known = info.get(file);
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let mut on = m.enabled;
                     if ui.checkbox(&mut on, "").changed() {
                         acts.push(InstAct::ToggleMod(inst.id.clone(), m.file_name.clone(), on));
                     }
-                    let name = m.file_name.trim_end_matches(".disabled");
-                    ui.add(egui::Label::new(if m.enabled { RichText::new(name) } else { dim(name) }).truncate());
+                    mod_icon(ui, known.map(|i| i.icon.as_str()).unwrap_or_default(), known.map(|i| i.name.as_str()).unwrap_or(file), ICON);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("Remove").clicked() {
                             acts.push(InstAct::RemoveMod(inst.id.clone(), m.file_name.clone()));
                         }
                         ui.label(dim(fmt_size(m.size)).small());
+                        ui.allocate_ui_with_layout(ui.available_size(), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add_space(4.0);
+                            let title = known.map(|i| i.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(file);
+                            let title = if m.enabled { RichText::new(title).strong() } else { dim(title) };
+                            let second = match known {
+                                Some(i) if !i.summary.is_empty() => i.summary.replace('\n', " "),
+                                _ => file.to_string(),
+                            };
+                            let a = ui.add(egui::Label::new(title).truncate().selectable(false).sense(egui::Sense::click()));
+                            let b = ui.add(egui::Label::new(dim(second).small()).truncate().selectable(false).sense(egui::Sense::click()));
+                            if known.is_some() {
+                                let both = a.union(b).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(file);
+                                if both.clicked() {
+                                    open_page = Some(file.to_string());
+                                }
+                            }
+                        });
                     });
                 });
             }
         });
+        if let Some(file) = open_page {
+            self.open_mod_page(&inst.id, &file);
+        }
+    }
+
+    /// Opens the page of a mod of an instance and fetches its description.
+    pub fn open_mod_page(&mut self, instance: &str, file: &str) {
+        let Some(info) = self.mod_info.as_ref().filter(|st| st.instance == instance).and_then(|st| st.map.get(file)).cloned() else { return };
+        self.close_mod_page();
+        self.mod_page = Some(ModPageState { instance: instance.to_string(), file: file.to_string(), info: info.clone(), page: Loadable::Loading });
+        let (key, instance, file) = (self.cf_key(), instance.to_string(), file.to_string());
+        self.fetch(move || Msg::ModPage(instance, file, tl_core::modinfo::page(&info, &key)));
+    }
+
+    /// Closes the mod page and frees the pictures it loaded.
+    fn close_mod_page(&mut self) {
+        if let Some(st) = self.mod_page.take() {
+            if let Loadable::Ready(page) = &st.page {
+                for url in &page.images {
+                    self.ctx.forget_image(url);
+                }
+            }
+        }
+    }
+
+    /// The page of one mod: what it is, who made it, and its description.
+    fn view_mod_page(&mut self, ui: &mut egui::Ui, log_open: bool) {
+        let Some(st) = &self.mod_page else { return };
+        let mut close = false;
+        ui.horizontal(|ui| {
+            if ui.button("Back to mods").clicked() {
+                close = true;
+            }
+            if !st.info.page.is_empty() {
+                let label = if st.info.site.is_empty() { "Open web page".to_string() } else { format!("Open on {}", st.info.site) };
+                if ui.button(label).on_hover_text(&st.info.page).clicked() {
+                    let _ = open::that(&st.info.page);
+                }
+            }
+            if let Loadable::Ready(page) = &st.page {
+                for (label, url) in &page.links {
+                    if ui.button(label).on_hover_text(url).clicked() {
+                        let _ = open::that(url);
+                    }
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            mod_icon(ui, &st.info.icon, &st.info.name, 64.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&st.info.name).size(20.0).strong());
+                if !st.info.summary.is_empty() {
+                    ui.label(&st.info.summary);
+                }
+                let mut facts = vec![];
+                let page = st.page.ready();
+                let author = page.map(|p| p.author.as_str()).filter(|a| !a.is_empty()).unwrap_or(&st.info.author);
+                if !author.is_empty() {
+                    facts.push(format!("by {author}"));
+                }
+                let downloads = page.map(|p| p.downloads).unwrap_or(st.info.downloads);
+                if downloads > 0 {
+                    facts.push(format!("{} downloads", fmt_count(downloads)));
+                }
+                if !st.info.version.is_empty() {
+                    facts.push(format!("installed: {}", st.info.version));
+                }
+                if let Some(p) = page {
+                    if !p.updated.is_empty() {
+                        facts.push(format!("updated {}", p.updated));
+                    }
+                    if !p.license.is_empty() {
+                        facts.push(p.license.clone());
+                    }
+                    if !p.categories.is_empty() {
+                        facts.push(p.categories.join(", "));
+                    }
+                }
+                facts.push(st.file.clone());
+                ui.label(dim(facts.join("  ·  ")).small());
+            });
+        });
+        ui.separator();
+        let md_cache = &mut self.md_cache;
+        egui::ScrollArea::vertical().id_salt("modpage").max_height(list_height(ui, log_open)).auto_shrink([false, false]).show(ui, |ui| match &st.page {
+            Loadable::Ready(page) if page.markdown.trim().is_empty() => {
+                ui.label(dim("This mod has no longer description."));
+            }
+            Loadable::Ready(page) => {
+                if st.info.site.is_empty() {
+                    ui.label(dim("Not found on Modrinth or CurseForge. This is what the file says about itself.").small());
+                }
+                let width = (ui.available_width() - 40.0).clamp(200.0, 760.0) as usize;
+                egui_commonmark::CommonMarkViewer::new().max_image_width(Some(width)).show(ui, md_cache, &page.markdown);
+            }
+            Loadable::Failed(e) => show_error(ui, e),
+            _ => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Loading the description…");
+                });
+            }
+        });
+        if close {
+            self.close_mod_page();
+        }
     }
 
     /// Resource packs or shader packs of an instance.
@@ -1899,6 +2068,47 @@ impl App {
         }
     }
 
+    /// Imports every instance found, or only those of one launcher, one after another.
+    /// Instances whose version or loader was only guessed are skipped, so a
+    /// wrong guess cannot make a broken copy.
+    fn import_all_from(&mut self, launcher: Option<&str>) {
+        let Loadable::Ready(list) = &self.import.found else { return };
+        let all: Vec<_> = list.iter().filter(|d| launcher.is_none_or(|l| d.launcher == l)).cloned().collect();
+        let launcher = launcher.unwrap_or("other launchers").to_string();
+        let (unsure, sure): (Vec<_>, Vec<_>) = all.into_iter().partition(|d| d.guessed || d.mc_version.trim().is_empty());
+        if sure.is_empty() {
+            self.toast(format!("Every {launcher} instance needs a check first. Import them one at a time."), true);
+            return;
+        }
+        let paths = self.paths.clone();
+        self.job(format!("Importing {} instances from {launcher}", sure.len()), move |p| {
+            let (mut done, mut failed) = (0, vec![]);
+            for d in &sure {
+                p.check()?;
+                match tl_core::import::import_dir(&paths, d, p) {
+                    Ok(_) => done += 1,
+                    Err(e) => {
+                        p.check()?;
+                        p.log(format!("Could not import {}: {e:#}", d.name));
+                        failed.push(d.name.clone());
+                    }
+                }
+            }
+            for d in &unsure {
+                p.log(format!("Skipped {}: its version or mod loader is not certain", d.name));
+            }
+            let mut text = format!("Imported {done} of {}", sure.len() + unsure.len());
+            if !unsure.is_empty() {
+                text += &format!(". {} left to import one at a time", unsure.len());
+            }
+            if failed.is_empty() {
+                Ok(text)
+            } else {
+                anyhow::bail!("{text}. Failed: {}", failed.join(", "))
+            }
+        });
+    }
+
     fn start_import(&mut self, d: tl_core::import::Detected, temp: Option<PathBuf>) {
         let paths = self.paths.clone();
         self.job(format!("Importing {}", d.name), move |p| {
@@ -1967,6 +2177,8 @@ impl App {
         }
         let mut open = true;
         let mut chosen: Option<tl_core::import::Detected> = None;
+        // Some(None) = every launcher, Some(Some(name)) = one launcher.
+        let mut chosen_all: Option<Option<String>> = None;
         let (mut pick_folder, mut pick_file, mut rescan) = (false, false, false);
         let busy = self.busy();
         egui::Window::new("Import").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).show(ctx, |ui| {
@@ -1987,6 +2199,11 @@ impl App {
                 if ui.small_button("Scan again").clicked() {
                     rescan = true;
                 }
+                if let Loadable::Ready(list) = &self.import.found {
+                    if list.len() > 1 && ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Import all {}", list.len())).strong())).on_hover_text("Copies every instance found, from every launcher. Ones whose Minecraft version or mod loader is not certain are left for you to import one at a time.").clicked() {
+                        chosen_all = Some(None);
+                    }
+                }
             });
             match &self.import.found {
                 Loadable::Ready(list) if list.is_empty() => {
@@ -2002,7 +2219,13 @@ impl App {
                             }
                             if d.launcher != last {
                                 ui.add_space(4.0);
-                                ui.label(RichText::new(&d.launcher).color(ACCENT).small());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&d.launcher).color(ACCENT).small());
+                                    let count = list.iter().filter(|x| x.launcher == d.launcher).count();
+                                    if count > 1 && ui.add_enabled(!busy, egui::Button::new(format!("Import all {count}")).small()).on_hover_text("Copies every instance of this launcher. Ones whose Minecraft version or mod loader is not certain are left for you to import one at a time.").clicked() {
+                                        chosen_all = Some(Some(d.launcher.clone()));
+                                    }
+                                });
                                 last = &d.launcher;
                             }
                             ui.horizontal(|ui| {
@@ -2040,7 +2263,10 @@ impl App {
         if rescan {
             self.open_import();
         }
-        if let Some(d) = chosen {
+        if let Some(launcher) = chosen_all {
+            self.import.open = false;
+            self.import_all_from(launcher.as_deref());
+        } else if let Some(d) = chosen {
             self.import.open = false;
             self.import_detected(d, None);
         } else if !open {

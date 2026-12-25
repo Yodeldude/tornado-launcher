@@ -42,7 +42,7 @@ fn loader_type(l: Loader) -> Option<&'static str> {
     }
 }
 
-fn get(key: &str, path: &str, query: &[(&str, String)]) -> Result<Value> {
+pub(crate) fn get(key: &str, path: &str, query: &[(&str, String)]) -> Result<Value> {
     let resp = net::client()
         .get(format!("{API}{path}"))
         .header("x-api-key", need_key(key)?)
@@ -53,7 +53,7 @@ fn get(key: &str, path: &str, query: &[(&str, String)]) -> Result<Value> {
     Ok(net::ok(resp)?.json()?)
 }
 
-fn post(key: &str, path: &str, body: Value) -> Result<Value> {
+pub(crate) fn post(key: &str, path: &str, body: Value) -> Result<Value> {
     let resp = net::client()
         .post(format!("{API}{path}"))
         .header("x-api-key", need_key(key)?)
@@ -105,7 +105,7 @@ pub fn search(key: &str, query: &str, kind: Kind, mc: Option<&str>, loader: Opti
         .unwrap_or_default())
 }
 
-fn file_sha1(f: &Value) -> Option<String> {
+pub(crate) fn file_sha1(f: &Value) -> Option<String> {
     f["hashes"]
         .as_array()?
         .iter()

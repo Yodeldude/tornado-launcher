@@ -15,3 +15,5 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 md-5 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
+htmd = "0.8.1"
+pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }

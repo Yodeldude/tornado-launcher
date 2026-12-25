@@ -10,3 +10,6 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "wayl
 rfd = "0.15"
 open = "5"
 dirs = "6"
+egui_extras = { version = "0.31", default-features = false, features = ["http", "image", "file"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+egui_commonmark = "0.20"
